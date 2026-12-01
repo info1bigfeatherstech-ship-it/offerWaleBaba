@@ -267,6 +267,26 @@ const userSchema = new mongoose.Schema(
         type: Number,
         default: 0,
         min: 0
+      },
+      qualifyingSpendInr: {
+        type: Number,
+        default: 0,
+        min: 0
+      },
+      qualifyingOrdersCount: {
+        type: Number,
+        default: 0,
+        min: 0
+      },
+      currentBadgeId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'LoyaltyBadge',
+        default: null,
+        index: true
+      },
+      badgeEvaluatedAt: {
+        type: Date,
+        default: null
       }
     },
   },

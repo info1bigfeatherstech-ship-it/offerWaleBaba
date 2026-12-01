@@ -8,6 +8,7 @@ const Product = require('../models/Product');
 const User = require('../models/User');
 const loyaltyPointsService = require('./loyaltyPoints.service');
 const referralService = require('./referral.service');
+const loyaltyBadgeService = require('./loyaltyBadge.service');
 const {
   checkDeliveryAvailabilityForActiveProvider
 } = require('./shippingQuote.service');
@@ -321,6 +322,7 @@ async function computeCheckoutTotals({
   storefront = 'ecomm',
   couponCode,
   referralCode = null,
+  badgeOfferId = null,
   userId = null,
   loyaltyPointsToRedeem = 0,
   session,
@@ -333,11 +335,23 @@ async function computeCheckoutTotals({
 
   const normalizedCoupon = couponCode ? String(couponCode).trim().toUpperCase() : '';
   const normalizedReferral = referralCode ? String(referralCode).trim().toUpperCase() : '';
+  const normalizedBadgeOfferId = badgeOfferId ? String(badgeOfferId).trim() : '';
+  const reqLoyaltyPoints = Math.max(0, Math.floor(Number(loyaltyPointsToRedeem) || 0));
 
-  if (normalizedCoupon && normalizedReferral) {
-    const err = new Error('Coupon and referral code cannot be used together');
+  // STRICT Option 1 Rule: Only ONE benefit per order across Coupon, Referral, Badge Offer, and Loyalty Points.
+  const activeBenefitKinds = [];
+  if (normalizedCoupon) activeBenefitKinds.push('coupon');
+  if (normalizedReferral) activeBenefitKinds.push('referral');
+  if (normalizedBadgeOfferId) activeBenefitKinds.push('badge_offer');
+  if (reqLoyaltyPoints > 0) activeBenefitKinds.push('loyalty_points');
+
+  if (activeBenefitKinds.length > 1) {
+    const err = new Error(
+      'Only one benefit (coupon, referral code, badge offer, or loyalty points) can be applied per order.'
+    );
     err.statusCode = 400;
     err.code = 'PROMO_EXCLUSIVITY_VIOLATION';
+    err.details = { appliedBenefits: activeBenefitKinds };
     throw err;
   }
 
@@ -351,6 +365,7 @@ async function computeCheckoutTotals({
   let discount = 0;
   let appliedCouponCode = null;
   let appliedReferral = null;
+  let appliedBadgeOffer = null;
 
   if (normalizedReferral) {
     const refQuote = await referralService.quoteDiscount({
@@ -369,6 +384,28 @@ async function computeCheckoutTotals({
       discountType: refQuote.discountType,
       discountValue: refQuote.discountValue,
       rewardPoints: refQuote.rewardPoints
+    };
+  } else if (normalizedBadgeOfferId) {
+    // Preliminary quote (deliveryCharges finalized below for free_shipping)
+    const badgeQuote = await loyaltyBadgeService.quoteBadgeOfferForCheckout({
+      offerId: normalizedBadgeOfferId,
+      userId,
+      storefront,
+      subtotal: evaluated.subtotal,
+      deliveryCharges: 0,
+      session
+    });
+    discount = badgeQuote.discountInr;
+    appliedBadgeOffer = {
+      offerId: badgeQuote.offerId,
+      badgeId: badgeQuote.badgeId,
+      badgeName: badgeQuote.badgeName,
+      title: badgeQuote.title,
+      offerType: badgeQuote.offerType,
+      discountInr: badgeQuote.discountInr,
+      freeShippingInr: 0,
+      bonusPoints: badgeQuote.bonusPoints || 0,
+      giftSnapshot: badgeQuote.giftSnapshot || undefined
     };
   } else if (normalizedCoupon) {
     const couponRes = await resolveCouponDiscount(
@@ -472,11 +509,19 @@ async function computeCheckoutTotals({
 
   const tax = calculateTax(evaluated.lines);
 
-  // Loyalty points redemption (works alongside checkout based on stackWithCoupon setting)
+  // Finalize free_shipping badge offer against computed deliveryCharges
+  let freeShippingInr = 0;
+  if (appliedBadgeOffer && appliedBadgeOffer.offerType === 'free_shipping') {
+    freeShippingInr = roundMoney2(Math.max(0, deliveryCharges));
+    appliedBadgeOffer.freeShippingInr = freeShippingInr;
+  }
+  const effectiveDeliveryCharges = roundMoney2(Math.max(0, deliveryCharges - freeShippingInr));
+
+  // Loyalty points redemption (strict single-benefit rule: blocked whenever coupon/referral/badge offer is applied)
   let loyaltyPointsRedeemed = 0;
   let loyaltyDiscount = 0;
   let loyaltyRedeemQuote = null;
-  const reqLoyaltyPoints = Math.max(0, Math.floor(Number(loyaltyPointsToRedeem) || 0));
+  const hasOtherPromoApplied = Boolean(appliedCouponCode || appliedReferral || appliedBadgeOffer);
 
   if (userId && storefront !== 'dropship') {
     const [loyaltySettings, userDoc] = await Promise.all([
@@ -488,13 +533,18 @@ async function computeCheckoutTotals({
     ]);
 
     const balancePoints = Math.max(0, Math.floor(Number(userDoc?.loyalty?.pointsBalance || 0)));
+    // Enforce strict single-benefit exclusivity regardless of legacy stackWithCoupon value
+    const effectiveLoyaltySettings = hasOtherPromoApplied
+      ? { ...loyaltySettings, stackWithCoupon: false }
+      : loyaltySettings;
+
     loyaltyRedeemQuote = loyaltyPointsService.computeRedeemQuote({
-      settings: loyaltySettings,
+      settings: effectiveLoyaltySettings,
       balancePoints,
       itemsSubtotal: evaluated.subtotal,
-      deliveryCharges,
+      deliveryCharges: effectiveDeliveryCharges,
       tax,
-      couponOrReferralDiscount: discount,
+      couponOrReferralDiscount: hasOtherPromoApplied ? Math.max(discount, 1) : 0,
       pointsRequested: reqLoyaltyPoints > 0 ? reqLoyaltyPoints : null
     });
 
@@ -520,7 +570,7 @@ async function computeCheckoutTotals({
 
   const totalAmount = Math.max(
     0,
-    roundMoney2(evaluated.subtotal + deliveryCharges + tax - discount - loyaltyDiscount)
+    roundMoney2(evaluated.subtotal + effectiveDeliveryCharges + tax - discount - loyaltyDiscount)
   );
 
   return {
@@ -529,10 +579,11 @@ async function computeCheckoutTotals({
     discount,
     appliedCouponCode,
     appliedReferral,
+    appliedBadgeOffer,
     loyaltyPointsRedeemed,
     loyaltyDiscount,
     loyaltyRedeemQuote,
-    deliveryCharges,
+    deliveryCharges: effectiveDeliveryCharges,
     deliveryMeta,
     tax,
     totalAmount

@@ -1099,10 +1099,12 @@ function buildOrderResponsePayload(order, {
                 order.paymentInfo?.advancePercent ??
                 null,
             loyaltyPoints: order.loyaltyPoints || null,
-            appliedReferral: order.appliedReferral?.code ? order.appliedReferral : null
+            appliedReferral: order.appliedReferral?.code ? order.appliedReferral : null,
+            appliedBadgeOffer: order.appliedBadgeOffer?.offerId ? order.appliedBadgeOffer : null
         },
         appliedCoupon: appliedCouponCode ?? order.appliedCoupon?.code ?? null,
         appliedReferral: order.appliedReferral?.code || null,
+        appliedBadgeOffer: order.appliedBadgeOffer?.offerId ? order.appliedBadgeOffer : null,
         razorpayOrder: razorpayOrder ? {
             id: razorpayOrder.id,
             amount: razorpayOrder.amount,
@@ -1225,6 +1227,7 @@ exports.createOrder = async (req, res) => {
             paymentMethod,
             couponCode,
             referralCode,
+            badgeOfferId,
             loyaltyPointsToRedeem,
             onlinePaymentMode = 'full',
             paymentAdvancePercent,
@@ -1464,6 +1467,13 @@ exports.createOrder = async (req, res) => {
                 message: 'Referral code changed after quote confirmation. Please refresh quote before proceeding.'
             });
         }
+        const quoteBadgeOfferId = quote.badgeOfferId ? String(quote.badgeOfferId) : '';
+        const requestBadgeOfferId = badgeOfferId ? String(badgeOfferId).trim() : '';
+        if (quoteBadgeOfferId !== requestBadgeOfferId) {
+            throw createQuoteStaleError('badge_offer_changed', {
+                message: 'Badge offer changed after quote confirmation. Please refresh quote before proceeding.'
+            });
+        }
         const quoteLoyaltyPts = Math.max(0, Math.floor(Number(quote.loyaltyPointsRedeemed || 0)));
         const requestLoyaltyPts =
             loyaltyPointsToRedeem !== undefined && loyaltyPointsToRedeem !== null
@@ -1610,6 +1620,7 @@ exports.createOrder = async (req, res) => {
                 storefront,
                 couponCode,
                 referralCode: requestReferralUpper || null,
+                badgeOfferId: requestBadgeOfferId || null,
                 userId,
                 loyaltyPointsToRedeem: requestLoyaltyPts,
                 session,
@@ -1667,6 +1678,7 @@ exports.createOrder = async (req, res) => {
             discount,
             appliedCouponCode,
             appliedReferral,
+            appliedBadgeOffer,
             loyaltyPointsRedeemed = 0,
             loyaltyDiscount = 0,
             totalAmount,
@@ -1832,6 +1844,9 @@ exports.createOrder = async (req, res) => {
             ...(appliedReferral
                 ? { appliedReferral }
                 : {}),
+            ...(appliedBadgeOffer
+                ? { appliedBadgeOffer }
+                : {}),
             paymentInfo: {
                 method: normalizedPaymentMethod,
                 status: 'initiated',
@@ -1899,9 +1914,10 @@ exports.createOrder = async (req, res) => {
             order.paymentHoldExpiresAt = new Date(Date.now() + paymentHoldExpiryService.getPaymentHoldMs());
         }
 
-        // Debit redeemed loyalty points & reserve referral redemption atomically inside the transaction
+        // Debit redeemed loyalty points, reserve referral & badge offer claim atomically inside the transaction
         await orderLoyaltyReferralLifecycle.onOrderCreatedInTransaction(order, {
             appliedReferral,
+            appliedBadgeOffer,
             session
         });
         await order.save({ session });

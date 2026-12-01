@@ -67,7 +67,7 @@ const loyaltyPointsSettingsSchema = new mongoose.Schema(
     },
     stackWithCoupon: {
       type: Boolean,
-      default: true
+      default: false
     },
     termsHtml: {
       type: String,

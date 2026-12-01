@@ -67,6 +67,7 @@ async function buildFinalTotals({
   storefront,
   couponCode,
   referralCode = null,
+  badgeOfferId = null,
   userId = null,
   loyaltyPointsToRedeem = 0,
   paymentMethodHint,
@@ -83,6 +84,7 @@ async function buildFinalTotals({
       storefront,
       couponCode,
       referralCode,
+      badgeOfferId,
       userId,
       loyaltyPointsToRedeem,
       session: null,
@@ -107,6 +109,7 @@ async function buildFinalTotals({
     storefront,
     couponCode,
     referralCode,
+    badgeOfferId,
     userId,
     loyaltyPointsToRedeem,
     session: null,
@@ -124,6 +127,7 @@ async function buildFinalTotals({
         storefront,
         couponCode,
         referralCode,
+        badgeOfferId,
         userId,
         loyaltyPointsToRedeem,
         session: null,
@@ -151,6 +155,7 @@ async function buildFinalTotals({
         storefront,
         couponCode,
         referralCode,
+        badgeOfferId,
         userId,
         loyaltyPointsToRedeem,
         session: null,
@@ -188,6 +193,7 @@ exports.quoteCheckout = async (req, res) => {
       addressId,
       couponCode,
       referralCode,
+      badgeOfferId,
       loyaltyPointsToRedeem = 0,
       paymentMethodHint,
       paymentPlan,
@@ -317,6 +323,7 @@ exports.quoteCheckout = async (req, res) => {
       storefront,
       couponCode,
       referralCode,
+      badgeOfferId,
       userId,
       loyaltyPointsToRedeem,
       paymentMethodHint,
@@ -353,7 +360,8 @@ exports.quoteCheckout = async (req, res) => {
         amountPayable: finalTotals.totalAmount,
         includesShippingAndHandling: true,
         couponApplied: finalTotals.appliedCouponCode,
-        referralApplied: finalTotals.appliedReferral?.code || null
+        referralApplied: finalTotals.appliedReferral?.code || null,
+        badgeOfferApplied: finalTotals.appliedBadgeOffer || null
       });
     }
 
@@ -399,6 +407,8 @@ exports.quoteCheckout = async (req, res) => {
       couponCodeUpper,
       referralCodeUpper,
       appliedReferral: finalTotals.appliedReferral || undefined,
+      badgeOfferId: finalTotals.appliedBadgeOffer?.offerId || null,
+      appliedBadgeOffer: finalTotals.appliedBadgeOffer || undefined,
       loyaltyPointsRedeemed: finalTotals.loyaltyPointsRedeemed || 0,
       loyaltyDiscount: finalTotals.loyaltyDiscount || 0,
       cartFingerprint: fp,
@@ -474,6 +484,7 @@ exports.quoteCheckout = async (req, res) => {
       includesShippingAndHandling: true,
       couponApplied: finalTotals.appliedCouponCode,
       referralApplied: finalTotals.appliedReferral?.code || null,
+      badgeOfferApplied: finalTotals.appliedBadgeOffer || null,
       quoteExpiresAt: quoteExpiresAt.toISOString(),
       cartFingerprint: fp,
       demoMockShipping: Boolean(allowDemoMockShipping(req))
@@ -634,6 +645,7 @@ exports.confirmCheckout = async (req, res) => {
 
     const couponCode = quote.couponCodeUpper || null;
     const referralCode = quote.referralCodeUpper || quote.appliedReferral?.code || null;
+    const badgeOfferId = quote.badgeOfferId ? String(quote.badgeOfferId) : null;
     const loyaltyPointsToRedeem = Math.max(0, Math.floor(Number(quote.loyaltyPointsRedeemed || 0)));
 
     let shiprocketPricingMode = 'online';
@@ -650,6 +662,7 @@ exports.confirmCheckout = async (req, res) => {
       storefront,
       couponCode,
       referralCode,
+      badgeOfferId,
       userId,
       loyaltyPointsToRedeem,
       paymentMethodHint: normalizedPaymentMethod === 'cod' ? 'cod' : 'online',
@@ -752,6 +765,7 @@ exports.confirmCheckout = async (req, res) => {
               : undefined,
           couponCode: quote.couponCodeUpper || undefined,
           referralCode: quote.referralCodeUpper || quote.appliedReferral?.code || undefined,
+          badgeOfferId: quote.badgeOfferId ? String(quote.badgeOfferId) : undefined,
           loyaltyPointsToRedeem: quote.loyaltyPointsRedeemed || undefined,
           quoteId: String(quote._id)
         }

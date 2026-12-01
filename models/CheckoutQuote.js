@@ -18,6 +18,28 @@ const checkoutQuoteSchema = new mongoose.Schema(
     },
     loyaltyPointsRedeemed: { type: Number, default: 0, min: 0 },
     loyaltyDiscount: { type: Number, default: 0, min: 0 },
+    badgeOfferId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyBadgeOffer', default: null },
+    appliedBadgeOffer: {
+      offerId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyBadgeOffer', default: null },
+      badgeId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyBadge', default: null },
+      badgeName: { type: String, default: null },
+      title: { type: String, default: null },
+      offerType: {
+        type: String,
+        enum: ['percentage_discount', 'fixed_discount', 'free_gift', 'free_shipping', 'bonus_points', null],
+        default: null
+      },
+      discountInr: { type: Number, default: 0, min: 0 },
+      freeShippingInr: { type: Number, default: 0, min: 0 },
+      bonusPoints: { type: Number, default: 0, min: 0 },
+      giftSnapshot: {
+        giftProductId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
+        giftVariantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        giftTitle: { type: String, default: '' },
+        giftDescription: { type: String, default: '' },
+        giftImageUrl: { type: String, default: '' }
+      }
+    },
     cartFingerprint: { type: String, required: true, index: true },
     userType: { type: String, enum: ['normal', 'wholesaler'], required: true },
 

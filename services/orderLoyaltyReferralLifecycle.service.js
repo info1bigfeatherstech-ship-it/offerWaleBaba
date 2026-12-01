@@ -5,6 +5,7 @@
  */
 const loyaltyPointsService = require('./loyaltyPoints.service');
 const referralService = require('./referral.service');
+const loyaltyBadgeService = require('./loyaltyBadge.service');
 const logger = require('../utils/logger');
 
 function isEligibleOrder(order) {
@@ -17,7 +18,10 @@ function isEligibleOrder(order) {
  * 1. Called INSIDE Order Create DB transaction.
  *    Must throw on failure so the order transaction rolls back atomically.
  */
-async function onOrderCreatedInTransaction(order, { appliedReferral = null, session } = {}) {
+async function onOrderCreatedInTransaction(
+  order,
+  { appliedReferral = null, appliedBadgeOffer = null, session } = {}
+) {
   if (!isEligibleOrder(order)) return;
 
   if (Number(order.loyaltyPoints?.redeemed || 0) > 0) {
@@ -26,6 +30,10 @@ async function onOrderCreatedInTransaction(order, { appliedReferral = null, sess
 
   if (appliedReferral && appliedReferral.code && appliedReferral.referralCodeId) {
     await referralService.reserveRedemptionForOrder(order, appliedReferral, { session });
+  }
+
+  if (appliedBadgeOffer && appliedBadgeOffer.offerId) {
+    await loyaltyBadgeService.reserveClaimForOrder(order, appliedBadgeOffer, { session });
   }
 }
 
@@ -62,6 +70,25 @@ async function onOrderPaymentCaptured(order, { trigger = 'payment_captured', per
     logger.error('[loyaltyLifecycle] creditReferrerRewardForOrder failed on payment capture', {
       orderId: order.orderId,
       trigger,
+      message: err?.message
+    });
+  }
+
+  try {
+    await loyaltyBadgeService.fulfillClaimForOrder(order, { trigger });
+  } catch (err) {
+    logger.error('[loyaltyLifecycle] fulfillClaimForOrder failed on payment capture', {
+      orderId: order.orderId,
+      trigger,
+      message: err?.message
+    });
+  }
+
+  try {
+    await loyaltyBadgeService.evaluateUserBadge(order.userId, order.storefront || 'ecomm', { persist: true });
+  } catch (err) {
+    logger.warn('[loyaltyLifecycle] evaluateUserBadge failed on payment capture', {
+      orderId: order.orderId,
       message: err?.message
     });
   }
@@ -108,6 +135,25 @@ async function onOrderDelivered(order, { trigger = 'order_delivered', persistOrd
     logger.error('[loyaltyLifecycle] creditReferrerRewardForOrder failed on delivery', {
       orderId: order.orderId,
       trigger,
+      message: err?.message
+    });
+  }
+
+  try {
+    await loyaltyBadgeService.fulfillClaimForOrder(order, { trigger });
+  } catch (err) {
+    logger.error('[loyaltyLifecycle] fulfillClaimForOrder failed on delivery', {
+      orderId: order.orderId,
+      trigger,
+      message: err?.message
+    });
+  }
+
+  try {
+    await loyaltyBadgeService.evaluateUserBadge(order.userId, order.storefront || 'ecomm', { persist: true });
+  } catch (err) {
+    logger.warn('[loyaltyLifecycle] evaluateUserBadge failed on delivery', {
+      orderId: order.orderId,
       message: err?.message
     });
   }
@@ -175,6 +221,28 @@ async function onOrderCancelledOrFailed(
     if (session) throw err;
   }
 
+  try {
+    await loyaltyBadgeService.voidClaimForOrder(order, { session, reason });
+  } catch (err) {
+    logger.error('[loyaltyLifecycle] voidClaimForOrder failed', {
+      orderId: order.orderId,
+      reason,
+      message: err?.message
+    });
+    if (session) throw err;
+  }
+
+  if (!session) {
+    try {
+      await loyaltyBadgeService.evaluateUserBadge(order.userId, order.storefront || 'ecomm', { persist: true });
+    } catch (err) {
+      logger.warn('[loyaltyLifecycle] evaluateUserBadge failed on cancel', {
+        orderId: order.orderId,
+        message: err?.message
+      });
+    }
+  }
+
   if (dirty && persistOrder && typeof order.save === 'function') {
     await order.save(session ? { session } : undefined).catch((saveErr) => {
       logger.error('[loyaltyLifecycle] Failed to persist order after cancel loyalty update', {
@@ -216,6 +284,25 @@ async function onOrderRtoOrReturnOrFullRefund(
     logger.error('[loyaltyLifecycle] clawbackReferrerRewardForOrder failed', {
       orderId: order.orderId,
       trigger,
+      message: err?.message
+    });
+  }
+
+  try {
+    await loyaltyBadgeService.voidClaimForOrder(order, { reason: trigger });
+  } catch (err) {
+    logger.error('[loyaltyLifecycle] voidClaimForOrder failed on RTO/refund', {
+      orderId: order.orderId,
+      trigger,
+      message: err?.message
+    });
+  }
+
+  try {
+    await loyaltyBadgeService.evaluateUserBadge(order.userId, order.storefront || 'ecomm', { persist: true });
+  } catch (err) {
+    logger.warn('[loyaltyLifecycle] evaluateUserBadge failed on RTO/refund', {
+      orderId: order.orderId,
       message: err?.message
     });
   }
