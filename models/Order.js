@@ -365,6 +365,39 @@ const orderSchema = new mongoose.Schema(
         discount: { type: Number, default: 0 }
     },
 
+    /** Loyalty points redeemed & earned tracking (shared wallet) */
+    loyaltyPoints: {
+      redeemed: { type: Number, default: 0, min: 0 },
+      discountInr: { type: Number, default: 0, min: 0 },
+      redeemStatus: {
+        type: String,
+        enum: ['none', 'pending', 'debited', 'restored'],
+        default: 'none'
+      },
+      earned: { type: Number, default: 0, min: 0 },
+      earnStatus: {
+        type: String,
+        enum: ['pending', 'credited', 'clawed_back', 'skipped', 'none'],
+        default: 'none'
+      },
+      redeemLedgerId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyPointLedger', default: null },
+      earnLedgerId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyPointLedger', default: null },
+      clawbackLedgerId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyPointLedger', default: null },
+      earnCreditedAt: { type: Date, default: null },
+      clawedBackAt: { type: Date, default: null }
+    },
+
+    /** Referral code snapshot applied at checkout (mutually exclusive with appliedCoupon) */
+    appliedReferral: {
+      code: { type: String, default: null },
+      referralCodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ReferralCode', default: null },
+      ownerUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      discountInr: { type: Number, default: 0, min: 0 },
+      discountType: { type: String, enum: ['percentage', 'fixed', null], default: null },
+      discountValue: { type: Number, default: 0 },
+      rewardPoints: { type: Number, default: 0, min: 0 }
+    },
+
     /** Snapshot from checkout quote — quote courier at order time */
     shippingSnapshot: {
       courierName: { type: String, default: null },

@@ -5,6 +5,9 @@
 const crypto = require('crypto');
 const Coupon = require('../models/Coupon');
 const Product = require('../models/Product');
+const User = require('../models/User');
+const loyaltyPointsService = require('./loyaltyPoints.service');
+const referralService = require('./referral.service');
 const {
   checkDeliveryAvailabilityForActiveProvider
 } = require('./shippingQuote.service');
@@ -317,6 +320,9 @@ async function computeCheckoutTotals({
   finalUserType,
   storefront = 'ecomm',
   couponCode,
+  referralCode = null,
+  userId = null,
+  loyaltyPointsToRedeem = 0,
   session,
   consumeCoupon,
   codAmountForShiprocket = 0,
@@ -324,13 +330,57 @@ async function computeCheckoutTotals({
   deliveryMetaOverride = null
 }) {
   const evaluated = await evaluateCartForCheckout(cart, finalUserType, session, storefront);
-  const { discount, appliedCouponCode } = await resolveCouponDiscount(
-    couponCode,
-    evaluated.subtotal,
-    finalUserType,
-    session,
-    { consumeUsage: consumeCoupon }
-  );
+
+  const normalizedCoupon = couponCode ? String(couponCode).trim().toUpperCase() : '';
+  const normalizedReferral = referralCode ? String(referralCode).trim().toUpperCase() : '';
+
+  if (normalizedCoupon && normalizedReferral) {
+    const err = new Error('Coupon and referral code cannot be used together');
+    err.statusCode = 400;
+    err.code = 'PROMO_EXCLUSIVITY_VIOLATION';
+    throw err;
+  }
+
+  if (normalizedCoupon && referralService.isReferralCodeFormat(normalizedCoupon)) {
+    const err = new Error('This is a referral code. Please apply it as a referral code instead of a coupon.');
+    err.statusCode = 400;
+    err.code = 'CODE_IS_REFERRAL';
+    throw err;
+  }
+
+  let discount = 0;
+  let appliedCouponCode = null;
+  let appliedReferral = null;
+
+  if (normalizedReferral) {
+    const refQuote = await referralService.quoteDiscount({
+      code: normalizedReferral,
+      userId,
+      storefront,
+      subtotal: evaluated.subtotal,
+      session
+    });
+    discount = refQuote.discount;
+    appliedReferral = {
+      code: refQuote.code,
+      referralCodeId: refQuote.referralCodeId,
+      ownerUserId: refQuote.ownerUserId,
+      discountInr: refQuote.discount,
+      discountType: refQuote.discountType,
+      discountValue: refQuote.discountValue,
+      rewardPoints: refQuote.rewardPoints
+    };
+  } else if (normalizedCoupon) {
+    const couponRes = await resolveCouponDiscount(
+      normalizedCoupon,
+      evaluated.subtotal,
+      finalUserType,
+      session,
+      { consumeUsage: consumeCoupon }
+    );
+    discount = couponRes.discount;
+    appliedCouponCode = couponRes.appliedCouponCode;
+  }
 
   let deliveryCharges;
   let deliveryMeta;
@@ -421,13 +471,67 @@ async function computeCheckoutTotals({
   }
 
   const tax = calculateTax(evaluated.lines);
-  const totalAmount = roundMoney2(evaluated.subtotal + deliveryCharges + tax - discount);
+
+  // Loyalty points redemption (works alongside checkout based on stackWithCoupon setting)
+  let loyaltyPointsRedeemed = 0;
+  let loyaltyDiscount = 0;
+  let loyaltyRedeemQuote = null;
+  const reqLoyaltyPoints = Math.max(0, Math.floor(Number(loyaltyPointsToRedeem) || 0));
+
+  if (userId && storefront !== 'dropship') {
+    const [loyaltySettings, userDoc] = await Promise.all([
+      loyaltyPointsService.getSettings(storefront, { session }),
+      (session
+        ? User.findById(userId).select('loyalty').session(session)
+        : User.findById(userId).select('loyalty')
+      ).lean()
+    ]);
+
+    const balancePoints = Math.max(0, Math.floor(Number(userDoc?.loyalty?.pointsBalance || 0)));
+    loyaltyRedeemQuote = loyaltyPointsService.computeRedeemQuote({
+      settings: loyaltySettings,
+      balancePoints,
+      itemsSubtotal: evaluated.subtotal,
+      deliveryCharges,
+      tax,
+      couponOrReferralDiscount: discount,
+      pointsRequested: reqLoyaltyPoints > 0 ? reqLoyaltyPoints : null
+    });
+
+    if (reqLoyaltyPoints > 0) {
+      if (!loyaltyRedeemQuote.eligible || loyaltyRedeemQuote.pointsApplied <= 0) {
+        const err = new Error(
+          `Loyalty points cannot be redeemed on this order (${loyaltyRedeemQuote.reason || 'not_eligible'})`
+        );
+        err.statusCode = 400;
+        err.code = 'LOYALTY_REDEEM_NOT_ELIGIBLE';
+        err.details = { reason: loyaltyRedeemQuote.reason, loyaltyRedeemQuote };
+        throw err;
+      }
+      loyaltyPointsRedeemed = loyaltyRedeemQuote.pointsApplied;
+      loyaltyDiscount = loyaltyRedeemQuote.loyaltyDiscount;
+    }
+  } else if (reqLoyaltyPoints > 0) {
+    const err = new Error('Login required to redeem loyalty points');
+    err.statusCode = 401;
+    err.code = 'LOGIN_REQUIRED';
+    throw err;
+  }
+
+  const totalAmount = Math.max(
+    0,
+    roundMoney2(evaluated.subtotal + deliveryCharges + tax - discount - loyaltyDiscount)
+  );
 
   return {
     ...evaluated,
     lines: evaluated.lines,
     discount,
     appliedCouponCode,
+    appliedReferral,
+    loyaltyPointsRedeemed,
+    loyaltyDiscount,
+    loyaltyRedeemQuote,
     deliveryCharges,
     deliveryMeta,
     tax,

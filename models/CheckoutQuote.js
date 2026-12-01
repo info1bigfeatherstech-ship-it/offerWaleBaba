@@ -6,6 +6,18 @@ const checkoutQuoteSchema = new mongoose.Schema(
     addressId: { type: mongoose.Schema.Types.ObjectId, ref: 'Address', required: true },
     postalCode: { type: String, required: true },
     couponCodeUpper: { type: String, default: '' },
+    referralCodeUpper: { type: String, default: '' },
+    appliedReferral: {
+      code: { type: String, default: null },
+      referralCodeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ReferralCode', default: null },
+      ownerUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      discountInr: { type: Number, default: 0, min: 0 },
+      discountType: { type: String, enum: ['percentage', 'fixed', null], default: null },
+      discountValue: { type: Number, default: 0 },
+      rewardPoints: { type: Number, default: 0, min: 0 }
+    },
+    loyaltyPointsRedeemed: { type: Number, default: 0, min: 0 },
+    loyaltyDiscount: { type: Number, default: 0, min: 0 },
     cartFingerprint: { type: String, required: true, index: true },
     userType: { type: String, enum: ['normal', 'wholesaler'], required: true },
 

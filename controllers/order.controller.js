@@ -30,6 +30,7 @@ const {
     cartFingerprintFromItems,
     roundMoney2
 } = require('../services/checkoutComputation.service');
+const orderLoyaltyReferralLifecycle = require('../services/orderLoyaltyReferralLifecycle.service');
 const {
     reserveCheckoutStock,
     releaseOrderStockHold,
@@ -189,6 +190,21 @@ async function applySuccessfulOnlineCaptureSideEffects(order, trigger) {
             orderId: order.orderId,
             trigger,
             message: commitErr?.message || String(commitErr)
+        });
+    }
+
+    // Loyalty points earn + referral reward credit on prepaid / partial capture (idempotent).
+    try {
+        const lr = await orderLoyaltyReferralLifecycle.onOrderPaymentCaptured(order, {
+            trigger,
+            persistOrder: false
+        });
+        if (lr?.dirty) dirty = true;
+    } catch (lrErr) {
+        logger.error('[paymentState] Loyalty/referral payment capture hook failed', {
+            orderId: order.orderId,
+            trigger,
+            message: lrErr?.message || String(lrErr)
         });
     }
 
@@ -366,6 +382,13 @@ async function applyRefundEntryToOrder(order, refundEntity, opts = {}) {
     });
     order.markModified('returnInfo');
     await order.save();
+
+    if (order.paymentStatus === 'refunded') {
+        await orderLoyaltyReferralLifecycle.onOrderRtoOrReturnOrFullRefund(order, {
+            trigger: 'full_refund',
+            persistOrder: true
+        });
+    }
 }
 
 /**
@@ -833,6 +856,19 @@ async function upsertShipmentInfo({
     order.markModified('shipmentInfo');
     await order.save();
 
+    const finalOrderStatus = String(order.orderStatus || '').toLowerCase();
+    if (finalOrderStatus === 'delivered') {
+        await orderLoyaltyReferralLifecycle.onOrderDelivered(order, {
+            trigger: trigger || 'shipment_delivered',
+            persistOrder: true
+        });
+    } else if (finalOrderStatus === 'rto') {
+        await orderLoyaltyReferralLifecycle.onOrderRtoOrReturnOrFullRefund(order, {
+            trigger: trigger || 'shipment_rto',
+            persistOrder: true
+        });
+    }
+
     try {
         const { evaluateAndPersistShipmentOps } = require('../services/shipmentOps');
         await evaluateAndPersistShipmentOps(order, { source: trigger || 'upsert_shipment' });
@@ -1061,9 +1097,12 @@ function buildOrderResponsePayload(order, {
             paymentAdvancePercent:
                 advancePercent ??
                 order.paymentInfo?.advancePercent ??
-                null
+                null,
+            loyaltyPoints: order.loyaltyPoints || null,
+            appliedReferral: order.appliedReferral?.code ? order.appliedReferral : null
         },
         appliedCoupon: appliedCouponCode ?? order.appliedCoupon?.code ?? null,
+        appliedReferral: order.appliedReferral?.code || null,
         razorpayOrder: razorpayOrder ? {
             id: razorpayOrder.id,
             amount: razorpayOrder.amount,
@@ -1185,6 +1224,8 @@ exports.createOrder = async (req, res) => {
             addressId,
             paymentMethod,
             couponCode,
+            referralCode,
+            loyaltyPointsToRedeem,
             onlinePaymentMode = 'full',
             paymentAdvancePercent,
             balanceCollection,
@@ -1416,6 +1457,23 @@ exports.createOrder = async (req, res) => {
                 message: 'Coupon changed after quote confirmation. Please refresh quote before proceeding.'
             });
         }
+        const quoteReferralUpper = String(quote.referralCodeUpper || quote.appliedReferral?.code || '').toUpperCase().trim();
+        const requestReferralUpper = String(referralCode || '').toUpperCase().trim();
+        if (quoteReferralUpper !== requestReferralUpper) {
+            throw createQuoteStaleError('referral_changed', {
+                message: 'Referral code changed after quote confirmation. Please refresh quote before proceeding.'
+            });
+        }
+        const quoteLoyaltyPts = Math.max(0, Math.floor(Number(quote.loyaltyPointsRedeemed || 0)));
+        const requestLoyaltyPts =
+            loyaltyPointsToRedeem !== undefined && loyaltyPointsToRedeem !== null
+                ? Math.max(0, Math.floor(Number(loyaltyPointsToRedeem) || 0))
+                : quoteLoyaltyPts;
+        if (quoteLoyaltyPts !== requestLoyaltyPts) {
+            throw createQuoteStaleError('loyalty_points_changed', {
+                message: 'Loyalty points redemption changed after quote confirmation. Please refresh quote before proceeding.'
+            });
+        }
         const quoteHasPaymentLock = Boolean(String(quote.confirmedPaymentMethod || '').trim());
         const confirmedPaymentMethod = quoteHasPaymentLock
             ? normalizePaymentMethod(quote.confirmedPaymentMethod)
@@ -1551,6 +1609,9 @@ exports.createOrder = async (req, res) => {
                 finalUserType,
                 storefront,
                 couponCode,
+                referralCode: requestReferralUpper || null,
+                userId,
+                loyaltyPointsToRedeem: requestLoyaltyPts,
                 session,
                 consumeCoupon,
                 codAmountForShiprocket: codAmt,
@@ -1567,23 +1628,23 @@ exports.createOrder = async (req, res) => {
             if (normalizedPaymentMethod === 'cod') {
                 last = await buildTotals(false, 0);
                 for (let i = 0; i < 2; i++) {
-                    const codVal = roundMoney2(last.subtotal + last.tax - last.discount + last.deliveryCharges);
+                    const codVal = roundMoney2(last.totalAmount);
                     last = await buildTotals(false, codVal);
                 }
                 priced = await buildTotals(
                     true,
-                    roundMoney2(last.subtotal + last.tax - last.discount + last.deliveryCharges)
+                    roundMoney2(last.totalAmount)
                 );
             } else if (isAdvanceBalanceCod) {
                 last = await buildTotals(false, 0);
                 for (let i = 0; i < 2; i++) {
-                    const totalInr = roundMoney2(last.subtotal + last.tax - last.discount + last.deliveryCharges);
+                    const totalInr = roundMoney2(last.totalAmount);
                     const advInrRaw = roundMoney2((totalInr * advancePercent) / 100);
                     const advInr = Math.max(1, Math.min(roundMoney2(totalInr - 0.01), advInrRaw));
                     const balanceCod = roundMoney2(totalInr - advInr);
                     last = await buildTotals(false, balanceCod);
                 }
-                const totalInr = roundMoney2(last.subtotal + last.tax - last.discount + last.deliveryCharges);
+                const totalInr = roundMoney2(last.totalAmount);
                 const advInrRaw = roundMoney2((totalInr * advancePercent) / 100);
                 const advInr = Math.max(1, Math.min(roundMoney2(totalInr - 0.01), advInrRaw));
                 const finalBalanceCod = roundMoney2(totalInr - advInr);
@@ -1598,7 +1659,19 @@ exports.createOrder = async (req, res) => {
             return sendCheckoutFlowError(res, e, 'Checkout validation failed', 'ORDER_CHECKOUT_VALIDATION_FAILED');
         }
 
-        const { orderItems, subtotal, deliveryCharges, tax, discount, appliedCouponCode, totalAmount, lines } = priced;
+        const {
+            orderItems,
+            subtotal,
+            deliveryCharges,
+            tax,
+            discount,
+            appliedCouponCode,
+            appliedReferral,
+            loyaltyPointsRedeemed = 0,
+            loyaltyDiscount = 0,
+            totalAmount,
+            lines
+        } = priced;
         const orderItemsWithCodes = attachProductCodesToOrderItems(orderItems, lines);
         const shippingWeightSnapshot = buildShippingWeightSnapshotFromCheckoutLines({
             lines: priced.lines,
@@ -1635,6 +1708,8 @@ exports.createOrder = async (req, res) => {
         const quoteTotalsMismatch =
             roundMoney2(quote.itemsSubtotal) !== roundMoney2(subtotal) ||
             roundMoney2(quote.promotionDiscount) !== roundMoney2(discount) ||
+            roundMoney2(quote.loyaltyDiscount || 0) !== roundMoney2(loyaltyDiscount || 0) ||
+            Math.floor(Number(quote.loyaltyPointsRedeemed || 0)) !== Math.floor(Number(loyaltyPointsRedeemed || 0)) ||
             roundMoney2(quote.deliveryCharges) !== roundMoney2(deliveryCharges) ||
             roundMoney2(quote.taxes) !== roundMoney2(tax) ||
             roundMoney2(quote.amountPayable) !== roundMoney2(totalAmount);
@@ -1646,6 +1721,8 @@ exports.createOrder = async (req, res) => {
                     latest: {
                         itemsSubtotal: subtotal,
                         promotionDiscount: discount,
+                        loyaltyPointsRedeemed,
+                        loyaltyDiscount,
                         deliveryCharges,
                         taxes: tax,
                         amountPayable: totalAmount,
@@ -1745,6 +1822,16 @@ exports.createOrder = async (req, res) => {
             appliedCoupon: appliedCouponCode
                 ? { code: appliedCouponCode, discount }
                 : { code: null, discount: 0 },
+            loyaltyPoints: {
+                redeemed: loyaltyPointsRedeemed,
+                discountInr: loyaltyDiscount,
+                redeemStatus: loyaltyPointsRedeemed > 0 ? 'pending' : 'none',
+                earned: 0,
+                earnStatus: 'pending'
+            },
+            ...(appliedReferral
+                ? { appliedReferral }
+                : {}),
             paymentInfo: {
                 method: normalizedPaymentMethod,
                 status: 'initiated',
@@ -1811,6 +1898,13 @@ exports.createOrder = async (req, res) => {
         if (normalizedPaymentMethod === 'online') {
             order.paymentHoldExpiresAt = new Date(Date.now() + paymentHoldExpiryService.getPaymentHoldMs());
         }
+
+        // Debit redeemed loyalty points & reserve referral redemption atomically inside the transaction
+        await orderLoyaltyReferralLifecycle.onOrderCreatedInTransaction(order, {
+            appliedReferral,
+            session
+        });
+        await order.save({ session });
 
         // 10. Clear cart
         cartDoc.items = [];
@@ -3043,6 +3137,12 @@ exports.abandonOnlineCheckout = async (req, res) => {
             order.markModified('paymentInfo');
             normalizeTerminalUnpaidFinancials(order);
 
+            await orderLoyaltyReferralLifecycle.onOrderCancelledOrFailed(order, {
+                session,
+                reason: 'checkout_gateway_dismissed',
+                persistOrder: false
+            });
+
             await order.save({ session });
             await releaseOrderStockHold(order, session);
             await order.save({ session });
@@ -3575,6 +3675,18 @@ exports.updateOrderStatus = async (req, res) => {
         }
 
         await order.save();
+
+        if (status === 'delivered') {
+            await orderLoyaltyReferralLifecycle.onOrderDelivered(order, {
+                trigger: 'admin_status_delivered',
+                persistOrder: true
+            });
+        } else if (status === 'cancelled' || status === 'payment_failed') {
+            await orderLoyaltyReferralLifecycle.onOrderCancelledOrFailed(order, {
+                reason: `admin_status_${status}`,
+                persistOrder: true
+            });
+        }
 
         return res.json({
             success: true,
@@ -4497,6 +4609,11 @@ exports.adminInitiateReturnRefund = async (req, res) => {
         });
         order.markModified('returnInfo');
         await order.save();
+
+        await orderLoyaltyReferralLifecycle.onOrderRtoOrReturnOrFullRefund(order, {
+            trigger: 'return_refund_admin',
+            persistOrder: true
+        });
 
         return res.json({
             success: true,

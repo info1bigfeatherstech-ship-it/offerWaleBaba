@@ -245,6 +245,30 @@ const userSchema = new mongoose.Schema(
         maxlength: 512,
       },
     },
+
+    /**
+     * Shared Loyalty & Referral Points wallet cache.
+     * Append-only `LoyaltyPointLedger` is the source of truth; cached values here
+     * are updated atomically by `loyaltyPoints.service.js`.
+     */
+    loyalty: {
+      pointsBalance: {
+        type: Number,
+        default: 0,
+        min: 0,
+        index: true
+      },
+      pointsLifetimeEarned: {
+        type: Number,
+        default: 0,
+        min: 0
+      },
+      pointsLifetimeRedeemed: {
+        type: Number,
+        default: 0,
+        min: 0
+      }
+    },
   },
   { timestamps: true }
 );

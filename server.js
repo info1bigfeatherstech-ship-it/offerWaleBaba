@@ -71,6 +71,10 @@ const checkoutRoutes = require('./routes/checkout.route');
 const shippingProviderRoutes = require('./routes/shipping-provider.route');
 const adminCouponRoutes = require('./routes/admin-coupons.route');
 const userCouponRoutes = require('./routes/user-coupons.route');
+const loyaltyPointsRoutes = require('./routes/loyalty-points.route');
+const adminLoyaltyPointsRoutes = require('./routes/admin-loyalty-points.route');
+const referralRoutes = require('./routes/referral.route');
+const adminReferralRoutes = require('./routes/admin-referral.route');
 const wholesalerRoutes = require('./routes/wholesaler.route');
 const productReviewPublicRoutes = require('./routes/product-review.public.route');
 const productReviewUserRoutes = require('./routes/product-review.user.route');
@@ -754,6 +758,10 @@ app.get('/api', (req, res) => {
       checkout: '/api/checkout',
       delivery: '/api/delivery',
       coupons: '/api/coupons',
+      loyaltyPoints: '/api/loyalty-points',
+      adminLoyaltyPoints: '/api/admin/loyalty-points',
+      referral: '/api/referral',
+      adminReferral: '/api/admin/referral',
       productReviewsPublic: '/api/product-reviews/public/:productId',
       productReviews: '/api/product-reviews',
       adminProductReviews: '/api/admin/product-reviews'
@@ -786,6 +794,10 @@ app.use('/api/shipping-provider', shippingProviderRoutes);
 app.use('/api/delivery', deliveryRoutes);
 app.use('/api/admin/coupons', adminCouponRoutes);
 app.use('/api/coupons', userCouponRoutes);
+app.use('/api/loyalty-points', limiters.write, loyaltyPointsRoutes);
+app.use('/api/admin/loyalty-points', adminLoyaltyPointsRoutes);
+app.use('/api/referral', limiters.couponWrite, referralRoutes);
+app.use('/api/admin/referral', adminReferralRoutes);
 // Push rate limits are applied per-route (after verifyToken) inside push.route.js
 // so authenticated buckets are per userId; do not wrap the whole mount here.
 app.use('/api/push', pushRoutes);
