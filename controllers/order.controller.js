@@ -31,6 +31,7 @@ const {
     roundMoney2
 } = require('../services/checkoutComputation.service');
 const orderLoyaltyReferralLifecycle = require('../services/orderLoyaltyReferralLifecycle.service');
+const creditPointsService = require('../services/creditPoints.service');
 const {
     reserveCheckoutStock,
     releaseOrderStockHold,
@@ -1099,6 +1100,7 @@ function buildOrderResponsePayload(order, {
                 order.paymentInfo?.advancePercent ??
                 null,
             loyaltyPoints: order.loyaltyPoints || null,
+            creditPoints: order.creditPoints || null,
             appliedReferral: order.appliedReferral?.code ? order.appliedReferral : null,
             appliedBadgeOffer: order.appliedBadgeOffer?.offerId ? order.appliedBadgeOffer : null
         },
@@ -1229,6 +1231,7 @@ exports.createOrder = async (req, res) => {
             referralCode,
             badgeOfferId,
             loyaltyPointsToRedeem,
+            creditPointsToRedeem,
             onlinePaymentMode = 'full',
             paymentAdvancePercent,
             balanceCollection,
@@ -1484,6 +1487,16 @@ exports.createOrder = async (req, res) => {
                 message: 'Loyalty points redemption changed after quote confirmation. Please refresh quote before proceeding.'
             });
         }
+        const quoteCreditPts = Math.max(0, Math.floor(Number(quote.creditPointsRedeemed || 0)));
+        const requestCreditPts =
+            creditPointsToRedeem !== undefined && creditPointsToRedeem !== null
+                ? Math.max(0, Math.floor(Number(creditPointsToRedeem) || 0))
+                : quoteCreditPts;
+        if (quoteCreditPts !== requestCreditPts) {
+            throw createQuoteStaleError('credit_points_changed', {
+                message: 'Credit points redemption changed after quote confirmation. Please refresh quote before proceeding.'
+            });
+        }
         const quoteHasPaymentLock = Boolean(String(quote.confirmedPaymentMethod || '').trim());
         const confirmedPaymentMethod = quoteHasPaymentLock
             ? normalizePaymentMethod(quote.confirmedPaymentMethod)
@@ -1623,6 +1636,7 @@ exports.createOrder = async (req, res) => {
                 badgeOfferId: requestBadgeOfferId || null,
                 userId,
                 loyaltyPointsToRedeem: requestLoyaltyPts,
+                creditPointsToRedeem: requestCreditPts,
                 session,
                 consumeCoupon,
                 codAmountForShiprocket: codAmt,
@@ -1681,6 +1695,8 @@ exports.createOrder = async (req, res) => {
             appliedBadgeOffer,
             loyaltyPointsRedeemed = 0,
             loyaltyDiscount = 0,
+            creditPointsRedeemed = 0,
+            creditDiscount = 0,
             totalAmount,
             lines
         } = priced;
@@ -1722,6 +1738,8 @@ exports.createOrder = async (req, res) => {
             roundMoney2(quote.promotionDiscount) !== roundMoney2(discount) ||
             roundMoney2(quote.loyaltyDiscount || 0) !== roundMoney2(loyaltyDiscount || 0) ||
             Math.floor(Number(quote.loyaltyPointsRedeemed || 0)) !== Math.floor(Number(loyaltyPointsRedeemed || 0)) ||
+            roundMoney2(quote.creditDiscount || 0) !== roundMoney2(creditDiscount || 0) ||
+            Math.floor(Number(quote.creditPointsRedeemed || 0)) !== Math.floor(Number(creditPointsRedeemed || 0)) ||
             roundMoney2(quote.deliveryCharges) !== roundMoney2(deliveryCharges) ||
             roundMoney2(quote.taxes) !== roundMoney2(tax) ||
             roundMoney2(quote.amountPayable) !== roundMoney2(totalAmount);
@@ -1735,6 +1753,8 @@ exports.createOrder = async (req, res) => {
                         promotionDiscount: discount,
                         loyaltyPointsRedeemed,
                         loyaltyDiscount,
+                        creditPointsRedeemed,
+                        creditDiscount,
                         deliveryCharges,
                         taxes: tax,
                         amountPayable: totalAmount,
@@ -1840,6 +1860,11 @@ exports.createOrder = async (req, res) => {
                 redeemStatus: loyaltyPointsRedeemed > 0 ? 'pending' : 'none',
                 earned: 0,
                 earnStatus: 'pending'
+            },
+            creditPoints: {
+                redeemed: creditPointsRedeemed,
+                discountInr: creditDiscount,
+                redeemStatus: creditPointsRedeemed > 0 ? 'pending' : 'none'
             },
             ...(appliedReferral
                 ? { appliedReferral }
@@ -4362,6 +4387,10 @@ exports.listAdminReturnRequests = async (req, res) => {
                 status: o.returnInfo?.status || null,
                 reasonType: o.returnInfo?.reasonType || null,
                 refundContext: o.returnInfo?.refundContext || null,
+                settlementType: o.returnInfo?.settlementType || null,
+                creditPointsGranted: Boolean(o.returnInfo?.creditPointsGranted),
+                creditPointsAmount: o.returnInfo?.creditPointsAmount ?? null,
+                refundAmount: o.returnInfo?.refundAmount ?? null,
                 requestedAt: o.returnInfo?.requestedAt || null,
                 approvedAt: o.returnInfo?.approvedAt || null,
                 rejectedAt: o.returnInfo?.rejectedAt || null,
@@ -4428,9 +4457,32 @@ exports.getAdminReturnRequest = async (req, res) => {
                 ? buildReturnChannelOrderId(order.orderId)
                 : null;
         }
+        const creditEligible = creditPointsService.computeReturnCreditEligibleAmount(order);
+        const returnStatus = String(order.returnInfo?.status || '').toLowerCase();
+        const settlement = String(order.returnInfo?.settlementType || '').toLowerCase();
+        const canGrantCredit =
+            ['received', 'qc_passed', 'refund_pending'].includes(returnStatus) &&
+            settlement !== 'refund' &&
+            settlement !== 'credit_points' &&
+            !order.returnInfo?.creditPointsGranted &&
+            !order.returnInfo?.refundId;
+        const canRefund =
+            canGrantCredit &&
+            String(order.paymentInfo?.method || '').toLowerCase() === 'online';
+
         return res.json({
             success: true,
-            order
+            order,
+            settlementOptions: {
+                canRefund,
+                canGrantCreditPoints: canGrantCredit,
+                creditPointsEligible: {
+                    cartValueInr: creditEligible.cartValueInr,
+                    maxPoints: creditEligible.maxPoints,
+                    maxInr: creditEligible.maxInr,
+                    rupeePerPoint: 1
+                }
+            }
         });
     } catch (error) {
         logger.error('getAdminReturnRequest failed', { message: error.message, stack: error.stack });
@@ -4581,6 +4633,21 @@ exports.adminInitiateReturnRefund = async (req, res) => {
                 'Refund can be initiated only after return is received/QC passed'
             );
         }
+
+        const settlement = String(order.returnInfo?.settlementType || '').toLowerCase();
+        if (
+            settlement === 'credit_points' ||
+            order.returnInfo?.creditPointsGranted ||
+            order.returnInfo?.creditPointsLedgerId
+        ) {
+            return respondOrderError(
+                res,
+                409,
+                'RETURN_ALREADY_CREDITED',
+                'This return was already settled with Credit Points. Refund cannot be initiated.'
+            );
+        }
+
         if (String(order.paymentInfo?.method || '').toLowerCase() !== 'online') {
             return respondOrderError(
                 res,
@@ -4618,6 +4685,7 @@ exports.adminInitiateReturnRefund = async (req, res) => {
 
         await applyRefundEntryToOrder(order, refund);
         order.returnInfo = mergeReturnInfo(order.returnInfo, {
+            settlementType: 'refund',
             status: 'refunded',
             refundInitiatedAt: new Date(),
             refundAmount: remainingInr,
@@ -4635,6 +4703,7 @@ exports.adminInitiateReturnRefund = async (req, res) => {
             success: true,
             message: 'Refund initiated successfully',
             orderId: order.orderId,
+            settlementType: 'refund',
             refund: {
                 id: refund.id,
                 amountInr: remainingInr,
@@ -4648,6 +4717,79 @@ exports.adminInitiateReturnRefund = async (req, res) => {
             500,
             'RETURN_REFUND_INIT_FAILED',
             error.error?.description || error.message || 'Could not initiate refund'
+        );
+    }
+};
+
+/**
+ * Admin: settle a received/QC-passed return with Credit Points (store credit).
+ * Mutually exclusive with refund. Never auto-grants.
+ * Body: { amountInr?: number } — optional override, capped by returned items cart value (subtotal).
+ */
+exports.adminInitiateReturnCreditPoints = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const order = await Order.findOne(mergeAdminOrderFilter(req, { orderId }));
+        if (!order) {
+            return respondOrderError(res, 404, 'ORDER_NOT_FOUND', 'Order not found');
+        }
+        if (!isCustomerProductReturnRequest(order)) {
+            return respondOrderError(
+                res,
+                404,
+                'RETURN_REQUEST_NOT_FOUND',
+                'No customer product return request found for this order'
+            );
+        }
+
+        const amountInr =
+            req.body?.amountInr !== undefined && req.body?.amountInr !== null && req.body?.amountInr !== ''
+                ? req.body.amountInr
+                : null;
+
+        const eligible = creditPointsService.computeReturnCreditEligibleAmount(order);
+        const grantRes = await creditPointsService.grantReturnCreditPoints(order, {
+            amountInr,
+            adminUserId: req.userId || null,
+            note: String(req.body?.note || '').slice(0, 500)
+        });
+
+        await orderLoyaltyReferralLifecycle.onOrderRtoOrReturnOrFullRefund(order, {
+            trigger: 'return_credit_points_admin',
+            persistOrder: true
+        });
+
+        return res.json({
+            success: true,
+            message: 'Credit Points granted successfully',
+            orderId: order.orderId,
+            settlementType: 'credit_points',
+            creditPoints: {
+                granted: grantRes.points,
+                balanceAfter: grantRes.balanceAfter,
+                ledgerId: grantRes.ledger?._id || null,
+                eligibleMax: eligible.maxPoints,
+                cartValueInr: eligible.cartValueInr,
+                duplicate: Boolean(grantRes.duplicate)
+            },
+            returnInfo: {
+                status: order.returnInfo?.status || null,
+                settlementType: order.returnInfo?.settlementType || null,
+                creditPointsGranted: order.returnInfo?.creditPointsGranted || false,
+                creditPointsAmount: order.returnInfo?.creditPointsAmount || null,
+                creditPointsGrantedAt: order.returnInfo?.creditPointsGrantedAt || null
+            }
+        });
+    } catch (error) {
+        if (error?.statusCode) {
+            return respondOrderError(res, error.statusCode, error.code || 'RETURN_CREDIT_FAILED', error.message, error.details);
+        }
+        logger.error('adminInitiateReturnCreditPoints failed', { message: error.message, stack: error.stack });
+        return respondOrderError(
+            res,
+            500,
+            'RETURN_CREDIT_INIT_FAILED',
+            error.message || 'Could not grant credit points'
         );
     }
 };

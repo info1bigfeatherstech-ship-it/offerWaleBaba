@@ -284,6 +284,30 @@ const orderSchema = new mongoose.Schema(
       refundInitiatedAt: Date,
       refundAmount: Number,
       refundId: String,
+      /**
+       * Settlement choice after warehouse receive/QC:
+       * - refund = money refunded via Razorpay
+       * - credit_points = store credit granted (mutually exclusive with refund)
+       * - none/null = not settled yet
+       */
+      settlementType: {
+        type: String,
+        enum: ['refund', 'credit_points', 'none', null],
+        default: null
+      },
+      creditPointsGranted: { type: Boolean, default: false },
+      creditPointsAmount: { type: Number, default: null, min: 0 },
+      creditPointsLedgerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'CreditPointLedger',
+        default: null
+      },
+      creditPointsGrantedAt: { type: Date, default: null },
+      creditPointsGrantedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'AdminUser',
+        default: null
+      },
       status: String,
       /** `cancellation` = order cancelled before delivery; `product_return` = post-delivery return flow */
       refundContext: { type: String, enum: ['cancellation', 'product_return', null], default: null },
@@ -385,6 +409,25 @@ const orderSchema = new mongoose.Schema(
       clawbackLedgerId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyPointLedger', default: null },
       earnCreditedAt: { type: Date, default: null },
       clawedBackAt: { type: Date, default: null }
+    },
+
+    /**
+     * Credit Points redeemed at checkout (store credit wallet).
+     * Distinct from loyaltyPoints. 1 point = ₹1.
+     */
+    creditPoints: {
+      redeemed: { type: Number, default: 0, min: 0 },
+      discountInr: { type: Number, default: 0, min: 0 },
+      redeemStatus: {
+        type: String,
+        enum: ['none', 'pending', 'debited', 'restored'],
+        default: 'none'
+      },
+      redeemLedgerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'CreditPointLedger',
+        default: null
+      }
     },
 
     /** Referral code snapshot applied at checkout (mutually exclusive with appliedCoupon & appliedBadgeOffer) */

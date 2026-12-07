@@ -73,6 +73,7 @@ const adminCouponRoutes = require('./routes/admin-coupons.route');
 const userCouponRoutes = require('./routes/user-coupons.route');
 const loyaltyPointsRoutes = require('./routes/loyalty-points.route');
 const adminLoyaltyPointsRoutes = require('./routes/admin-loyalty-points.route');
+const creditPointsRoutes = require('./routes/credit-points.route');
 const referralRoutes = require('./routes/referral.route');
 const adminReferralRoutes = require('./routes/admin-referral.route');
 const loyaltyBadgeRoutes = require('./routes/loyalty-badge.route');
@@ -762,6 +763,7 @@ app.get('/api', (req, res) => {
       coupons: '/api/coupons',
       loyaltyPoints: '/api/loyalty-points',
       adminLoyaltyPoints: '/api/admin/loyalty-points',
+      creditPoints: '/api/credit-points',
       referral: '/api/referral',
       adminReferral: '/api/admin/referral',
       loyaltyBadges: '/api/loyalty-badges',
@@ -800,6 +802,7 @@ app.use('/api/admin/coupons', adminCouponRoutes);
 app.use('/api/coupons', userCouponRoutes);
 app.use('/api/loyalty-points', limiters.write, loyaltyPointsRoutes);
 app.use('/api/admin/loyalty-points', adminLoyaltyPointsRoutes);
+app.use('/api/credit-points', limiters.write, creditPointsRoutes);
 app.use('/api/referral', limiters.couponWrite, referralRoutes);
 app.use('/api/admin/referral', adminReferralRoutes);
 app.use('/api/loyalty-badges', limiters.write, loyaltyBadgeRoutes);

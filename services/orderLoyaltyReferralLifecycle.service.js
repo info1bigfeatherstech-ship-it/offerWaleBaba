@@ -4,6 +4,7 @@
  * existing order/payment/webhook flows.
  */
 const loyaltyPointsService = require('./loyaltyPoints.service');
+const creditPointsService = require('./creditPoints.service');
 const referralService = require('./referral.service');
 const loyaltyBadgeService = require('./loyaltyBadge.service');
 const logger = require('../utils/logger');
@@ -26,6 +27,10 @@ async function onOrderCreatedInTransaction(
 
   if (Number(order.loyaltyPoints?.redeemed || 0) > 0) {
     await loyaltyPointsService.debitRedeemForOrder(order, { session });
+  }
+
+  if (Number(order.creditPoints?.redeemed || 0) > 0) {
+    await creditPointsService.debitRedeemForOrder(order, { session });
   }
 
   if (appliedReferral && appliedReferral.code && appliedReferral.referralCodeId) {
@@ -188,6 +193,21 @@ async function onOrderCancelledOrFailed(
     if (restoreRes && !restoreRes.skipped) dirty = true;
   } catch (err) {
     logger.error('[loyaltyLifecycle] restoreRedeemForOrder failed', {
+      orderId: order.orderId,
+      reason,
+      message: err?.message
+    });
+    if (session) throw err;
+  }
+
+  try {
+    const creditRestoreRes = await creditPointsService.restoreRedeemForOrder(order, {
+      session,
+      reason
+    });
+    if (creditRestoreRes && !creditRestoreRes.skipped) dirty = true;
+  } catch (err) {
+    logger.error('[loyaltyLifecycle] creditPoints.restoreRedeemForOrder failed', {
       orderId: order.orderId,
       reason,
       message: err?.message

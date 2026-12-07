@@ -18,6 +18,9 @@ const checkoutQuoteSchema = new mongoose.Schema(
     },
     loyaltyPointsRedeemed: { type: Number, default: 0, min: 0 },
     loyaltyDiscount: { type: Number, default: 0, min: 0 },
+    /** Credit Points (store credit) redemption — mutually exclusive with coupon/referral/badge/loyalty */
+    creditPointsRedeemed: { type: Number, default: 0, min: 0 },
+    creditDiscount: { type: Number, default: 0, min: 0 },
     badgeOfferId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyBadgeOffer', default: null },
     appliedBadgeOffer: {
       offerId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoyaltyBadgeOffer', default: null },

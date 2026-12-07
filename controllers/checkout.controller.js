@@ -70,6 +70,7 @@ async function buildFinalTotals({
   badgeOfferId = null,
   userId = null,
   loyaltyPointsToRedeem = 0,
+  creditPointsToRedeem = 0,
   paymentMethodHint,
   req,
   shiprocketPricingMode = 'online',
@@ -87,6 +88,7 @@ async function buildFinalTotals({
       badgeOfferId,
       userId,
       loyaltyPointsToRedeem,
+      creditPointsToRedeem,
       session: null,
       consumeCoupon: false,
       codAmountForShiprocket: 0,
@@ -112,6 +114,7 @@ async function buildFinalTotals({
     badgeOfferId,
     userId,
     loyaltyPointsToRedeem,
+    creditPointsToRedeem,
     session: null,
     consumeCoupon: false,
     codAmountForShiprocket: 0
@@ -130,6 +133,7 @@ async function buildFinalTotals({
         badgeOfferId,
         userId,
         loyaltyPointsToRedeem,
+        creditPointsToRedeem,
         session: null,
         consumeCoupon: false,
         codAmountForShiprocket: codVal
@@ -158,6 +162,7 @@ async function buildFinalTotals({
         badgeOfferId,
         userId,
         loyaltyPointsToRedeem,
+        creditPointsToRedeem,
         session: null,
         consumeCoupon: false,
         codAmountForShiprocket: balanceCod
@@ -195,6 +200,7 @@ exports.quoteCheckout = async (req, res) => {
       referralCode,
       badgeOfferId,
       loyaltyPointsToRedeem = 0,
+      creditPointsToRedeem = 0,
       paymentMethodHint,
       paymentPlan,
       paymentAdvancePercent,
@@ -326,6 +332,7 @@ exports.quoteCheckout = async (req, res) => {
       badgeOfferId,
       userId,
       loyaltyPointsToRedeem,
+      creditPointsToRedeem,
       paymentMethodHint,
       req,
       shiprocketPricingMode,
@@ -355,6 +362,9 @@ exports.quoteCheckout = async (req, res) => {
         loyaltyPointsRedeemed: finalTotals.loyaltyPointsRedeemed || 0,
         loyaltyDiscount: finalTotals.loyaltyDiscount || 0,
         loyaltyRedeemQuote: finalTotals.loyaltyRedeemQuote || null,
+        creditPointsRedeemed: finalTotals.creditPointsRedeemed || 0,
+        creditDiscount: finalTotals.creditDiscount || 0,
+        creditRedeemQuote: finalTotals.creditRedeemQuote || null,
         deliveryCharges: finalTotals.deliveryCharges,
         taxes: finalTotals.tax,
         amountPayable: finalTotals.totalAmount,
@@ -411,6 +421,8 @@ exports.quoteCheckout = async (req, res) => {
       appliedBadgeOffer: finalTotals.appliedBadgeOffer || undefined,
       loyaltyPointsRedeemed: finalTotals.loyaltyPointsRedeemed || 0,
       loyaltyDiscount: finalTotals.loyaltyDiscount || 0,
+      creditPointsRedeemed: finalTotals.creditPointsRedeemed || 0,
+      creditDiscount: finalTotals.creditDiscount || 0,
       cartFingerprint: fp,
       userType: finalUserType,
       itemCount: cartDoc.items.length,
@@ -478,6 +490,9 @@ exports.quoteCheckout = async (req, res) => {
       loyaltyPointsRedeemed: finalTotals.loyaltyPointsRedeemed || 0,
       loyaltyDiscount: finalTotals.loyaltyDiscount || 0,
       loyaltyRedeemQuote: finalTotals.loyaltyRedeemQuote || null,
+      creditPointsRedeemed: finalTotals.creditPointsRedeemed || 0,
+      creditDiscount: finalTotals.creditDiscount || 0,
+      creditRedeemQuote: finalTotals.creditRedeemQuote || null,
       deliveryCharges: finalTotals.deliveryCharges,
       taxes: finalTotals.tax,
       amountPayable: finalTotals.totalAmount,
@@ -647,6 +662,7 @@ exports.confirmCheckout = async (req, res) => {
     const referralCode = quote.referralCodeUpper || quote.appliedReferral?.code || null;
     const badgeOfferId = quote.badgeOfferId ? String(quote.badgeOfferId) : null;
     const loyaltyPointsToRedeem = Math.max(0, Math.floor(Number(quote.loyaltyPointsRedeemed || 0)));
+    const creditPointsToRedeem = Math.max(0, Math.floor(Number(quote.creditPointsRedeemed || 0)));
 
     let shiprocketPricingMode = 'online';
     if (normalizedPaymentMethod === 'cod') {
@@ -665,6 +681,7 @@ exports.confirmCheckout = async (req, res) => {
       badgeOfferId,
       userId,
       loyaltyPointsToRedeem,
+      creditPointsToRedeem,
       paymentMethodHint: normalizedPaymentMethod === 'cod' ? 'cod' : 'online',
       req: { body: { demoMockShipping: Boolean(quote.shippingMeta?.mock) } },
       shiprocketPricingMode,
@@ -690,6 +707,8 @@ exports.confirmCheckout = async (req, res) => {
       roundMoney2(quote.promotionDiscount) !== roundMoney2(recomputed.discount) ||
       roundMoney2(quote.loyaltyDiscount || 0) !== roundMoney2(recomputed.loyaltyDiscount || 0) ||
       Math.floor(Number(quote.loyaltyPointsRedeemed || 0)) !== Math.floor(Number(recomputed.loyaltyPointsRedeemed || 0)) ||
+      roundMoney2(quote.creditDiscount || 0) !== roundMoney2(recomputed.creditDiscount || 0) ||
+      Math.floor(Number(quote.creditPointsRedeemed || 0)) !== Math.floor(Number(recomputed.creditPointsRedeemed || 0)) ||
       roundMoney2(quote.deliveryCharges) !== roundMoney2(recomputed.deliveryCharges) ||
       roundMoney2(quote.taxes) !== roundMoney2(recomputed.tax) ||
       roundMoney2(quote.amountPayable) !== roundMoney2(recomputed.totalAmount);
@@ -703,6 +722,8 @@ exports.confirmCheckout = async (req, res) => {
             promotionDiscount: recomputed.discount,
             loyaltyPointsRedeemed: recomputed.loyaltyPointsRedeemed || 0,
             loyaltyDiscount: recomputed.loyaltyDiscount || 0,
+            creditPointsRedeemed: recomputed.creditPointsRedeemed || 0,
+            creditDiscount: recomputed.creditDiscount || 0,
             deliveryCharges: recomputed.deliveryCharges,
             taxes: recomputed.tax,
             amountPayable: recomputed.totalAmount,
@@ -748,6 +769,8 @@ exports.confirmCheckout = async (req, res) => {
         promotionDiscount: recomputed.discount,
         loyaltyPointsRedeemed: recomputed.loyaltyPointsRedeemed || 0,
         loyaltyDiscount: recomputed.loyaltyDiscount || 0,
+        creditPointsRedeemed: recomputed.creditPointsRedeemed || 0,
+        creditDiscount: recomputed.creditDiscount || 0,
         deliveryCharges: recomputed.deliveryCharges,
         taxes: recomputed.tax,
         amountPayable: recomputed.totalAmount
@@ -767,6 +790,7 @@ exports.confirmCheckout = async (req, res) => {
           referralCode: quote.referralCodeUpper || quote.appliedReferral?.code || undefined,
           badgeOfferId: quote.badgeOfferId ? String(quote.badgeOfferId) : undefined,
           loyaltyPointsToRedeem: quote.loyaltyPointsRedeemed || undefined,
+          creditPointsToRedeem: quote.creditPointsRedeemed || undefined,
           quoteId: String(quote._id)
         }
       }
