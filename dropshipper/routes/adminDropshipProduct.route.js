@@ -44,6 +44,9 @@ router.post('/requests/:id/reject', adminWrite, accountController.rejectRequest)
 router.get('/accounts', accountReadRoles, accountController.listAccounts);
 router.get('/accounts/:id', accountReadRoles, accountController.getAccount);
 
+// Partner analytics (before :id style routes)
+router.get('/analytics', orderReadRoles, orderController.getAnalytics);
+
 // Dropship orders (dedicated list — does not alter ecomm/wholesale order panels)
 router.get('/orders', orderReadRoles, orderController.listOrders);
 router.get('/orders/:orderId', orderReadRoles, orderController.getOrder);

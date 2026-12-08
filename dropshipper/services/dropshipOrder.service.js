@@ -602,6 +602,16 @@ function serializeDropshipOrder(order) {
       priceSnapshot: it.priceSnapshot
     })),
     shippingSnapshot: o.shippingSnapshot || null,
+    shippingProvider: o.shippingProvider || null,
+    shipmentInfo: o.shipmentInfo
+      ? {
+          awbCode: o.shipmentInfo.awbCode || null,
+          trackingNumber: o.shipmentInfo.trackingNumber || null,
+          courier: o.shipmentInfo.courier || null,
+          providerStatus: o.shipmentInfo.providerStatus || null,
+          labelDownloaded: Boolean(o.shipmentInfo.labelDownloaded)
+        }
+      : null,
     addressSnapshot: o.addressSnapshot
       ? {
           fullName: o.addressSnapshot.fullName,
