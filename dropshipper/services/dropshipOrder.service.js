@@ -610,9 +610,95 @@ async function createDropshipOrder({ userId, dropshipperId, body }) {
   }
 }
 
+/**
+ * Public-safe carrier scan rows for dropshipper UI.
+ * Strips internal/provider noise; never invents events; caps list size.
+ * Read-only — does not mutate Mongo docs.
+ */
+function sanitizeTrackingEventsForDropship(rawEvents, { max = 20 } = {}) {
+  const list = Array.isArray(rawEvents) ? rawEvents : [];
+  const cap = Math.min(40, Math.max(1, Number(max) || 20));
+  const out = [];
+
+  for (const ev of list) {
+    if (!ev || typeof ev !== 'object') continue;
+    const status = String(ev.status || ev.current_status || '').trim();
+    const description = String(
+      ev.description ||
+        ev.activity ||
+        ev.message ||
+        ev.remarks ||
+        ev.comment ||
+        ev.status_code_description ||
+        ''
+    ).trim();
+    const location = String(ev.location || ev.city || '').trim();
+    const atRaw =
+      ev.at ??
+      ev.timestamp ??
+      ev.time ??
+      ev.date ??
+      ev.datetime ??
+      ev.status_time ??
+      null;
+    let at = null;
+    if (atRaw != null && atRaw !== '') {
+      if (atRaw instanceof Date && !Number.isNaN(atRaw.getTime())) {
+        at = atRaw.toISOString();
+      } else {
+        let s = String(atRaw).trim();
+        if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T');
+        const d = new Date(s);
+        if (!Number.isNaN(d.getTime())) at = d.toISOString();
+        else at = String(atRaw).trim().slice(0, 40) || null;
+      }
+    }
+    if (!status && !description && !at) continue;
+    out.push({
+      status: status ? status.slice(0, 120) : null,
+      description: description ? description.slice(0, 280) : null,
+      location: location ? location.slice(0, 120) : null,
+      at
+    });
+  }
+
+  // Newest first for UI; keep only last `cap` after sort by time when possible
+  out.sort((a, b) => {
+    const ta = a.at ? Date.parse(a.at) : 0;
+    const tb = b.at ? Date.parse(b.at) : 0;
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+
+  // Collapse near-duplicate carrier scans (e.g. "Custom Order" x3 within ~2 min)
+  const deduped = [];
+  for (const ev of out) {
+    const t = ev.at ? Date.parse(ev.at) : NaN;
+    const isDup = deduped.some((prev) => {
+      const sameStatus =
+        String(prev.status || '').toLowerCase() === String(ev.status || '').toLowerCase();
+      const sameDesc =
+        String(prev.description || '').toLowerCase() ===
+        String(ev.description || '').toLowerCase();
+      if (!sameStatus || !sameDesc) return false;
+      const tp = prev.at ? Date.parse(prev.at) : NaN;
+      if (Number.isFinite(t) && Number.isFinite(tp)) {
+        return Math.abs(t - tp) <= 2 * 60 * 1000;
+      }
+      return (
+        String(prev.location || '').toLowerCase() ===
+        String(ev.location || '').toLowerCase()
+      );
+    });
+    if (!isDup) deduped.push(ev);
+  }
+
+  return deduped.slice(0, cap);
+}
+
 function serializeDropshipOrder(order) {
   if (!order) return null;
   const o = typeof order.toObject === 'function' ? order.toObject() : order;
+  const si = o.shipmentInfo || null;
   return {
     orderId: o.orderId,
     storefront: o.storefront,
@@ -642,13 +728,19 @@ function serializeDropshipOrder(order) {
     }),
     shippingSnapshot: o.shippingSnapshot || null,
     shippingProvider: o.shippingProvider || null,
-    shipmentInfo: o.shipmentInfo
+    shipmentInfo: si
       ? {
-          awbCode: o.shipmentInfo.awbCode || null,
-          trackingNumber: o.shipmentInfo.trackingNumber || null,
-          courier: o.shipmentInfo.courier || null,
-          providerStatus: o.shipmentInfo.providerStatus || null,
-          labelDownloaded: Boolean(o.shipmentInfo.labelDownloaded)
+          awbCode: si.awbCode || null,
+          trackingNumber: si.trackingNumber || null,
+          courier: si.courier || null,
+          providerStatus: si.providerStatus || null,
+          estimatedDelivery: si.estimatedDelivery || null,
+          shippedAt: si.shippedAt || null,
+          outForDeliveryAt: si.outForDeliveryAt || null,
+          deliveredAt: si.deliveredAt || null,
+          labelDownloaded: Boolean(si.labelDownloaded),
+          /** Sanitized carrier scans only — no raw provider payloads */
+          trackingEvents: sanitizeTrackingEventsForDropship(si.rawEvents, { max: 20 })
         }
       : null,
     addressSnapshot: o.addressSnapshot

@@ -44,9 +44,11 @@ router.post('/auth/activate/complete', authController.completeActivation);
 router.post('/auth/login', authController.login);
 router.post('/auth/refresh', authController.refresh);
 
+// Logout is public so an expired access JWT can still clear the httpOnly refresh cookie.
+router.post('/auth/logout', authController.logout);
+
 // Dropshipper JWT (subscription may be expired)
 router.get('/auth/me', requireDropshipperAccess, authController.me);
-router.post('/auth/logout', requireDropshipperAccess, authController.logout);
 router.get('/auth/renew/quote', requireDropshipperAccess, authController.renewQuote);
 router.post('/auth/renew/create-payment', requireDropshipperAccess, authController.renewCreatePayment);
 router.post('/auth/renew/verify-payment', requireDropshipperAccess, authController.renewVerifyPayment);

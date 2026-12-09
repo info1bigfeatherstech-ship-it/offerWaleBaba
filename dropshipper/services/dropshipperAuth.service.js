@@ -1400,8 +1400,31 @@ function subscriptionGate(profile) {
 
 async function logout({ accessToken, refreshToken, dropshipperId }) {
   await blacklistAccessToken(accessToken);
-  if (refreshToken && dropshipperId && mongoose.Types.ObjectId.isValid(String(dropshipperId))) {
-    const account = await Dropshipper.findById(dropshipperId).select('+refreshTokens');
+
+  let accountId = dropshipperId;
+  if (!accountId && refreshToken) {
+    try {
+      const decoded = jwt.decode(refreshToken);
+      if (decoded?.type === 'refresh' && decoded?.portal === 'dropshipper' && decoded?.id) {
+        accountId = decoded.id;
+      }
+    } catch {
+      /* ignore malformed refresh */
+    }
+  }
+  if (!accountId && accessToken) {
+    try {
+      const decoded = jwt.decode(accessToken);
+      if (decoded?.type === 'access' && decoded?.portal === 'dropshipper' && decoded?.id) {
+        accountId = decoded.id;
+      }
+    } catch {
+      /* ignore malformed access */
+    }
+  }
+
+  if (refreshToken && accountId && mongoose.Types.ObjectId.isValid(String(accountId))) {
+    const account = await Dropshipper.findById(accountId).select('+refreshTokens');
     if (account) {
       const tokenHash = hashString(refreshToken);
       account.refreshTokens = (account.refreshTokens || []).filter((row) => row?.tokenHash !== tokenHash);
