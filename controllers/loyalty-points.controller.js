@@ -1,5 +1,7 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const LoyaltyPointLedger = require('../models/LoyaltyPointLedger');
+const ReferralRedemption = require('../models/ReferralRedemption');
 const loyaltyPointsService = require('../services/loyaltyPoints.service');
 const logger = require('../utils/logger');
 
@@ -21,6 +23,70 @@ function handleError(res, err, fallbackCode, fallbackMessage) {
     code: fallbackCode,
     message: fallbackMessage
   });
+}
+
+/**
+ * Resolve referee display names (name only) for referral ledger rows.
+ * Looks up via meta.redemptionId first, then orderId. Never returns email/phone/order.
+ */
+async function buildRefereeNameMaps(rows = []) {
+  const byRedemptionId = new Map();
+  const byOrderId = new Map();
+
+  const redemptionIds = [];
+  const orderIds = [];
+
+  for (const row of rows) {
+    const isReferralRow = row.type === 'referral_reward' || row.type === 'referral_clawback';
+    if (!isReferralRow) continue;
+
+    const redemptionId = row.meta?.redemptionId ? String(row.meta.redemptionId) : null;
+    if (redemptionId && mongoose.Types.ObjectId.isValid(redemptionId)) {
+      redemptionIds.push(redemptionId);
+    } else if (row.orderId) {
+      orderIds.push(String(row.orderId));
+    }
+  }
+
+  if (!redemptionIds.length && !orderIds.length) {
+    return { byRedemptionId, byOrderId };
+  }
+
+  const or = [];
+  if (redemptionIds.length) {
+    or.push({ _id: { $in: redemptionIds.map((id) => new mongoose.Types.ObjectId(id)) } });
+  }
+  if (orderIds.length) {
+    or.push({ orderId: { $in: [...new Set(orderIds)] } });
+  }
+
+  const redemptions = await ReferralRedemption.find({ $or: or })
+    .select('_id orderId refereeUserId')
+    .populate('refereeUserId', 'name')
+    .lean();
+
+  for (const r of redemptions) {
+    const name =
+      typeof r.refereeUserId?.name === 'string' && r.refereeUserId.name.trim()
+        ? r.refereeUserId.name.trim()
+        : null;
+    if (!name) continue;
+    byRedemptionId.set(String(r._id), name);
+    if (r.orderId) byOrderId.set(String(r.orderId), name);
+  }
+
+  return { byRedemptionId, byOrderId };
+}
+
+function pickRefereeName(row, byRedemptionId, byOrderId) {
+  const redemptionId = row.meta?.redemptionId ? String(row.meta.redemptionId) : null;
+  if (redemptionId && byRedemptionId.has(redemptionId)) {
+    return byRedemptionId.get(redemptionId);
+  }
+  if (row.orderId && byOrderId.has(String(row.orderId))) {
+    return byOrderId.get(String(row.orderId));
+  }
+  return null;
 }
 
 /**
@@ -99,11 +165,15 @@ exports.getMyLedger = async (req, res) => {
       LoyaltyPointLedger.countDocuments(filter)
     ]);
 
-    // Privacy: strip referee orderId on referral_reward / referral_clawback entries
+    const { byRedemptionId, byOrderId } = await buildRefereeNameMaps(rows);
+
+    // Privacy: strip referee orderId on referral rows; expose name only.
     const entries = rows.map((row) => {
       const isReferralRow = row.type === 'referral_reward' || row.type === 'referral_clawback';
+      const refereeName = isReferralRow ? pickRefereeName(row, byRedemptionId, byOrderId) : null;
       return {
         _id: row._id,
+        id: row._id,
         type: row.type,
         points: row.points,
         balanceAfter: row.balanceAfter,
@@ -111,6 +181,7 @@ exports.getMyLedger = async (req, res) => {
         rupeeValue: row.rupeeValue,
         expiresAt: row.expiresAt,
         note: row.note,
+        refereeName,
         createdAt: row.createdAt
       };
     });

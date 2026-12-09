@@ -1,9 +1,20 @@
 const User = require('../models/User');
+const Order = require('../models/Order');
 const ReferralCode = require('../models/ReferralCode');
 const ReferralRedemption = require('../models/ReferralRedemption');
 const referralService = require('../services/referral.service');
 const loyaltyPointsService = require('../services/loyaltyPoints.service');
 const logger = require('../utils/logger');
+
+function shapePerson(userDoc) {
+  if (!userDoc) return null;
+  return {
+    _id: userDoc._id,
+    name: userDoc.name || null,
+    email: userDoc.email || null,
+    phone: userDoc.phone || null
+  };
+}
 
 function escapeRegex(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -160,6 +171,9 @@ exports.listCodes = async (req, res) => {
               pointsBalance: Math.max(0, Math.floor(Number(c.ownerUserId.loyalty?.pointsBalance || 0)))
             }
           : null,
+        completedUses: st.completedUses,
+        pendingUses: st.pendingUses,
+        pointsAwarded: st.totalRewardPoints,
         stats: {
           totalUses: st.totalUses,
           completedUses: st.completedUses,
@@ -167,6 +181,7 @@ exports.listCodes = async (req, res) => {
           voidedUses: st.voidedUses,
           clawedBackUses: st.clawedBackUses,
           totalRewardPoints: st.totalRewardPoints,
+          pointsAwarded: st.totalRewardPoints,
           totalDiscountInr: loyaltyPointsService.round2(st.totalDiscountInr)
         }
       };
@@ -215,6 +230,39 @@ exports.getCodeDetail = async (req, res) => {
       .populate('refereeUserId', 'name email phone')
       .lean();
 
+    const shapedRedemptions = redemptions.map((r) => ({
+      _id: r._id,
+      code: r.code,
+      status: r.status,
+      orderId: r.orderId,
+      rewardPoints: r.rewardPoints,
+      rewardCredited: Boolean(r.rewardCredited),
+      discountInr: loyaltyPointsService.round2(Number(r.discountInr || 0)),
+      refereeName:
+        typeof r.refereeUserId?.name === 'string' && r.refereeUserId.name.trim()
+          ? r.refereeUserId.name.trim()
+          : null,
+      refereeUserId: shapePerson(r.refereeUserId),
+      createdAt: r.createdAt,
+      completedAt: r.completedAt
+    }));
+
+    const totalDiscountRedeemed = loyaltyPointsService.round2(
+      shapedRedemptions
+        .filter((r) => r.status === 'reserved' || r.status === 'completed')
+        .reduce((sum, r) => sum + Number(r.discountInr || 0), 0)
+    );
+
+    const owner = codeDoc.ownerUserId
+      ? {
+          _id: codeDoc.ownerUserId._id,
+          name: codeDoc.ownerUserId.name || null,
+          email: codeDoc.ownerUserId.email || null,
+          phone: codeDoc.ownerUserId.phone || null,
+          pointsBalance: Math.max(0, Math.floor(Number(codeDoc.ownerUserId.loyalty?.pointsBalance || 0)))
+        }
+      : null;
+
     return res.json({
       success: true,
       code: 'ADMIN_REFERRAL_CODE_DETAIL_OK',
@@ -224,17 +272,14 @@ exports.getCodeDetail = async (req, res) => {
         code: codeDoc.code,
         seq: codeDoc.seq,
         generatedAt: codeDoc.generatedAt || codeDoc.createdAt,
-        owner: codeDoc.ownerUserId
-          ? {
-              _id: codeDoc.ownerUserId._id,
-              name: codeDoc.ownerUserId.name || null,
-              email: codeDoc.ownerUserId.email || null,
-              phone: codeDoc.ownerUserId.phone || null,
-              pointsBalance: Math.max(0, Math.floor(Number(codeDoc.ownerUserId.loyalty?.pointsBalance || 0)))
-            }
-          : null
+        owner
       },
-      redemptions
+      // Flat helpers for older admin UI bindings
+      code: codeDoc.code,
+      owner,
+      totalDiscountRedeemed,
+      redemptions: shapedRedemptions,
+      users: shapedRedemptions
     });
   } catch (err) {
     return handleError(res, err, 'ADMIN_REFERRAL_CODE_DETAIL_FAILED', 'Failed to load referral code details');
@@ -289,10 +334,50 @@ exports.listRedemptions = async (req, res) => {
       ReferralRedemption.countDocuments(filter)
     ]);
 
+    const orderIds = [...new Set(redemptions.map((r) => r.orderId).filter(Boolean))];
+    const orderTotalById = new Map();
+    if (orderIds.length) {
+      const orders = await Order.find({ orderId: { $in: orderIds } })
+        .select('orderId totalAmount subtotal')
+        .lean();
+      for (const o of orders) {
+        const totalAmt = Number(o.totalAmount ?? o.subtotal ?? 0);
+        orderTotalById.set(String(o.orderId), loyaltyPointsService.round2(totalAmt));
+      }
+    }
+
+    const shaped = redemptions.map((r) => {
+      const owner = shapePerson(r.ownerUserId);
+      const referee = shapePerson(r.refereeUserId);
+      const discountInr = loyaltyPointsService.round2(Number(r.discountInr || 0));
+      return {
+        _id: r._id,
+        id: r._id,
+        storefront: r.storefront,
+        code: r.code,
+        referralCode: r.code,
+        orderId: r.orderId,
+        orderTotal: orderTotalById.get(String(r.orderId)) ?? null,
+        discountInr,
+        discountGiven: discountInr,
+        rewardPoints: Math.max(0, Math.floor(Number(r.rewardPoints || 0))),
+        rewardCredited: Boolean(r.rewardCredited),
+        status: r.status,
+        owner,
+        ownerName: owner?.name || null,
+        refereeUserId: referee,
+        refereeName: referee?.name || null,
+        createdAt: r.createdAt,
+        completedAt: r.completedAt,
+        voidedAt: r.voidedAt,
+        clawedBackAt: r.clawedBackAt
+      };
+    });
+
     return res.json({
       success: true,
       code: 'ADMIN_REFERRAL_REDEMPTIONS_OK',
-      redemptions,
+      redemptions: shaped,
       pagination: {
         total,
         page,

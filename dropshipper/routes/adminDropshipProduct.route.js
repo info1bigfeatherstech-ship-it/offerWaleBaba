@@ -42,6 +42,12 @@ router.post('/requests/:id/reject', adminWrite, accountController.rejectRequest)
 
 // Activated partner accounts
 router.get('/accounts', accountReadRoles, accountController.listAccounts);
+// Detail analytics must be registered before bare :id if paths overlap — explicit subpath is fine.
+router.get(
+  '/accounts/:id/analytics',
+  orderReadRoles,
+  orderController.getPartnerDetail
+);
 router.get('/accounts/:id', accountReadRoles, accountController.getAccount);
 
 // Partner analytics (before :id style routes)

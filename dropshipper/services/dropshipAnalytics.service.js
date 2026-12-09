@@ -8,7 +8,8 @@
 const mongoose = require('mongoose');
 const Order = require('../../models/Order');
 const Dropshipper = require('../models/Dropshipper');
-const { DROPSHIP_STOREFRONT } = require('./dropshipOrder.service');
+const dropshipOrderService = require('./dropshipOrder.service');
+const { DROPSHIP_STOREFRONT } = dropshipOrderService;
 
 const GMV_EXCLUDED_ORDER_STATUSES = ['cancelled', 'payment_failed'];
 
@@ -189,6 +190,163 @@ async function getDropshipPartnerAnalytics(opts = {}) {
   };
 }
 
+/**
+ * Single dropshipper detail: account profile + order stats + paginated orders.
+ * Read-only; never mutates orders or account.
+ *
+ * @param {string} dropshipperId
+ * @param {{ from?: string, to?: string, page?: number, limit?: number, orderStatus?: string, q?: string }} [opts]
+ */
+async function getDropshipPartnerDetail(dropshipperId, opts = {}) {
+  const idRaw = String(dropshipperId || '').trim();
+  if (!mongoose.Types.ObjectId.isValid(idRaw)) {
+    const err = new Error('Invalid dropshipper id');
+    err.statusCode = 400;
+    err.code = 'INVALID_DROPSHIPPER_ID';
+    throw err;
+  }
+
+  const partnerOid = new mongoose.Types.ObjectId(idRaw);
+  const partner = await Dropshipper.findById(partnerOid)
+    .select(
+      'fullName businessName email phone whatsappNumber status subscriptionStartedAt subscriptionExpiresAt permanentAddress businessAddress deliveryAddress haveShop productCategory sellingPlaceFrom sellingZoneCity monthlyEstimatedPurchase createdAt updatedAt'
+    )
+    .lean();
+
+  if (!partner) {
+    const err = new Error('Dropshipper account not found');
+    err.statusCode = 404;
+    err.code = 'ACCOUNT_NOT_FOUND';
+    throw err;
+  }
+
+  const from = parseDateBound(opts.from, false);
+  const to = parseDateBound(opts.to, true);
+
+  // Stats always cover the date range for this partner (not list status filter).
+  const statsMatch = {
+    storefront: DROPSHIP_STOREFRONT,
+    $or: [
+      { 'dropshipMeta.dropshipperId': partnerOid },
+      { 'dropshipMeta.dropshipperId': idRaw }
+    ]
+  };
+  if (from || to) {
+    statsMatch.createdAt = {};
+    if (from) statsMatch.createdAt.$gte = from;
+    if (to) statsMatch.createdAt.$lte = to;
+  }
+
+  const [statsRows, ordersResult] = await Promise.all([
+    Order.aggregate([
+      { $match: statsMatch },
+      {
+        $group: {
+          _id: null,
+          totalOrders: { $sum: 1 },
+          pendingOrders: {
+            $sum: { $cond: [{ $eq: ['$orderStatus', 'pending'] }, 1, 0] }
+          },
+          confirmedOrders: {
+            $sum: { $cond: [{ $eq: ['$orderStatus', 'confirmed'] }, 1, 0] }
+          },
+          shippedOrders: {
+            $sum: {
+              $cond: [{ $in: ['$orderStatus', ['shipped', 'in_transit', 'out_for_delivery']] }, 1, 0]
+            }
+          },
+          deliveredOrders: {
+            $sum: { $cond: [{ $eq: ['$orderStatus', 'delivered'] }, 1, 0] }
+          },
+          cancelledOrders: {
+            $sum: {
+              $cond: [{ $in: ['$orderStatus', GMV_EXCLUDED_ORDER_STATUSES] }, 1, 0]
+            }
+          },
+          totalSalesInr: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $ne: ['$paymentStatus', 'failed'] },
+                    { $not: { $in: ['$orderStatus', GMV_EXCLUDED_ORDER_STATUSES] } }
+                  ]
+                },
+                '$totalAmount',
+                0
+              ]
+            }
+          },
+          firstOrderAt: { $min: '$createdAt' },
+          lastOrderAt: { $max: '$createdAt' }
+        }
+      }
+    ]),
+    dropshipOrderService.listAdminDropshipOrders({
+      page: opts.page,
+      limit: opts.limit,
+      dropshipperId: idRaw,
+      from: opts.from,
+      to: opts.to,
+      orderStatus: opts.orderStatus,
+      q: opts.q
+    })
+  ]);
+
+  const st = statsRows[0] || {};
+  const businessName = String(partner.businessName || '').trim();
+  const fullName = String(partner.fullName || '').trim();
+
+  return {
+    dateRange: {
+      from: from ? from.toISOString() : null,
+      to: to ? to.toISOString() : null
+    },
+    partner: {
+      dropshipperId: idRaw,
+      id: idRaw,
+      fullName: fullName || null,
+      businessName: businessName || null,
+      displayName: businessName || fullName || `Partner ${idRaw.slice(-6)}`,
+      email: partner.email || null,
+      phone: partner.phone || null,
+      whatsappNumber: partner.whatsappNumber || null,
+      status: partner.status || null,
+      subscriptionStartedAt: partner.subscriptionStartedAt || null,
+      subscriptionExpiresAt: partner.subscriptionExpiresAt || null,
+      permanentAddress: partner.permanentAddress || null,
+      businessAddress: partner.businessAddress || null,
+      deliveryAddress: partner.deliveryAddress || null,
+      haveShop: partner.haveShop === true,
+      productCategory: partner.productCategory || null,
+      sellingPlaceFrom: partner.sellingPlaceFrom || null,
+      sellingZoneCity: partner.sellingZoneCity || null,
+      monthlyEstimatedPurchase: partner.monthlyEstimatedPurchase ?? null,
+      createdAt: partner.createdAt || null,
+      updatedAt: partner.updatedAt || null
+    },
+    stats: {
+      totalOrders: Number(st.totalOrders) || 0,
+      pendingOrders: Number(st.pendingOrders) || 0,
+      confirmedOrders: Number(st.confirmedOrders) || 0,
+      shippedOrders: Number(st.shippedOrders) || 0,
+      deliveredOrders: Number(st.deliveredOrders) || 0,
+      cancelledOrders: Number(st.cancelledOrders) || 0,
+      totalSalesInr: roundMoney(st.totalSalesInr || 0),
+      firstOrderAt: st.firstOrderAt || null,
+      lastOrderAt: st.lastOrderAt || null
+    },
+    orders: ordersResult.orders,
+    pagination: {
+      page: ordersResult.page,
+      limit: ordersResult.limit,
+      total: ordersResult.total,
+      totalPages: ordersResult.totalPages
+    }
+  };
+}
+
 module.exports = {
-  getDropshipPartnerAnalytics
+  getDropshipPartnerAnalytics,
+  getDropshipPartnerDetail
 };

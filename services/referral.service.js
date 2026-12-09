@@ -544,7 +544,10 @@ async function getCustomerReferralSummary({ userId, storefront = 'ecomm' }) {
       ReferralRedemption.find({ storefront: sf, ownerUserId: userId })
         .sort({ createdAt: -1 })
         .limit(50)
-        .select('code status rewardPoints rewardCredited discountInr createdAt completedAt voidedAt clawedBackAt')
+        .select(
+          'code status rewardPoints rewardCredited discountInr orderId createdAt completedAt voidedAt clawedBackAt refereeUserId'
+        )
+        .populate('refereeUserId', 'name')
         .lean(),
       LoyaltyPointLedger.find({ userId })
         .sort({ createdAt: -1 })
@@ -565,7 +568,18 @@ async function getCustomerReferralSummary({ userId, storefront = 'ecomm' }) {
   let completedUses = 0;
   let pendingUses = 0;
   let pointsAwarded = 0;
+  const refereeNameByRedemptionId = new Map();
+  const refereeNameByOrderId = new Map();
+
   for (const r of redemptions) {
+    const refereeName =
+      typeof r.refereeUserId?.name === 'string' && r.refereeUserId.name.trim()
+        ? r.refereeUserId.name.trim()
+        : null;
+    if (refereeName) {
+      refereeNameByRedemptionId.set(String(r._id), refereeName);
+      if (r.orderId) refereeNameByOrderId.set(String(r.orderId), refereeName);
+    }
     if (r.status === 'completed') {
       completedUses += 1;
       if (r.rewardCredited) pointsAwarded += Math.max(0, Math.floor(Number(r.rewardPoints || 0)));
@@ -577,6 +591,14 @@ async function getCustomerReferralSummary({ userId, storefront = 'ecomm' }) {
   // Privacy: hide referee's orderId on referral_reward / referral_clawback ledger entries
   const ledger = rawLedger.map((row) => {
     const isReferralEntry = row.type === 'referral_reward' || row.type === 'referral_clawback';
+    let refereeName = null;
+    if (isReferralEntry) {
+      const rid = row.meta?.redemptionId ? String(row.meta.redemptionId) : null;
+      refereeName =
+        (rid && refereeNameByRedemptionId.get(rid)) ||
+        (row.orderId && refereeNameByOrderId.get(String(row.orderId))) ||
+        null;
+    }
     return {
       _id: row._id,
       type: row.type,
@@ -586,26 +608,39 @@ async function getCustomerReferralSummary({ userId, storefront = 'ecomm' }) {
       rupeeValue: row.rupeeValue,
       expiresAt: row.expiresAt,
       note: row.note,
+      refereeName,
       createdAt: row.createdAt
     };
   });
 
-  const activity = redemptions.map((r) => ({
-    _id: r._id,
-    code: r.code,
-    status: r.status,
-    rewardPoints: r.rewardPoints,
-    rewardCredited: Boolean(r.rewardCredited),
-    createdAt: r.createdAt,
-    completedAt: r.completedAt,
-    voidedAt: r.voidedAt,
-    clawedBackAt: r.clawedBackAt
-  }));
+  const activity = redemptions.map((r) => {
+    const refereeName =
+      typeof r.refereeUserId?.name === 'string' && r.refereeUserId.name.trim()
+        ? r.refereeUserId.name.trim()
+        : null;
+    return {
+      _id: r._id,
+      code: r.code,
+      status: r.status,
+      rewardPoints: r.rewardPoints,
+      rewardCredited: Boolean(r.rewardCredited),
+      refereeName,
+      createdAt: r.createdAt,
+      completedAt: r.completedAt,
+      voidedAt: r.voidedAt,
+      clawedBackAt: r.clawedBackAt
+    };
+  });
+
+  const referralCode = codeDoc ? codeDoc.code : null;
 
   return {
     settings: formatPublicSettings(refSettings),
-    code: codeDoc ? codeDoc.code : null,
-    codeGeneratedAt: codeDoc ? codeDoc.generatedAt : null,
+    /** Canonical referral code field (prefer this over legacy `code`). */
+    referralCode,
+    /** @deprecated Prefer `referralCode` — kept for older clients. */
+    code: referralCode,
+    codeGeneratedAt: codeDoc ? codeDoc.generatedAt || codeDoc.createdAt : null,
     stats: {
       completedUses,
       pendingUses,

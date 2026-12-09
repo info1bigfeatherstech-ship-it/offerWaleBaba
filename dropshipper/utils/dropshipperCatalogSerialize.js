@@ -160,6 +160,18 @@ function serializeDropshipperProductCard(product) {
 
   const minPrice = Math.min(...variants.map((v) => v.dropshipPrice));
   const maxPrice = Math.max(...variants.map((v) => v.dropshipPrice));
+  const suggestedRetailPrice = Math.max(
+    0,
+    ...variants.map((v) => safeNumber(v.suggestedRetailPrice, 0) || 0)
+  );
+  const bestMargin = Math.max(
+    0,
+    ...variants.map((v) => {
+      const retail = safeNumber(v.suggestedRetailPrice, 0) || 0;
+      const cost = safeNumber(v.dropshipPrice, 0) || 0;
+      return retail > 0 ? retail - cost : 0;
+    })
+  );
 
   return {
     id: String(product._id),
@@ -177,8 +189,13 @@ function serializeDropshipperProductCard(product) {
     thumbnail: variants[0]?.thumbnail || null,
     dropshipPriceMin: minPrice,
     dropshipPriceMax: maxPrice,
+    /** Best MSRP among listed variants — used for margin sort / FE MSRP. */
+    suggestedRetailPrice: suggestedRetailPrice > 0 ? suggestedRetailPrice : null,
+    bestMargin,
     variantCount: variants.length,
-    variants
+    variants,
+    createdAt: product.createdAt || null,
+    updatedAt: product.updatedAt || null
   };
 }
 

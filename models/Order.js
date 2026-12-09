@@ -8,6 +8,13 @@ const orderItemSchema = new mongoose.Schema(
     variantId: { type: mongoose.Schema.Types.ObjectId },
     /** Snapshot of variant.productCode at order time (inventory SSOT key) */
     productCode: { type: String, trim: true, uppercase: true, default: null },
+    /**
+     * Display snapshots at order time (dropship UI / history).
+     * Lean strings only — never store binary images. Optional for legacy rows.
+     */
+    productName: { type: String, trim: true, maxlength: 200, default: null },
+    /** First variant image URL at order time (Cloudinary/CDN URL, max ~500 chars). */
+    thumbnail: { type: String, trim: true, maxlength: 500, default: null },
     quantity: { type: Number, required: true, min: 1 },
     priceSnapshot: {
       base: { type: Number, required: true },

@@ -40,6 +40,8 @@ const DROPSHIP_STOREFRONT = 'dropship';
 const MAX_LINES = 30;
 const MAX_QTY_PER_LINE = 99;
 const MAX_REF_LEN = 64;
+const MAX_PRODUCT_NAME_LEN = 200;
+const MAX_THUMBNAIL_URL_LEN = 500;
 
 function createError(statusCode, code, message, details = null) {
   const err = new Error(message);
@@ -47,6 +49,31 @@ function createError(statusCode, code, message, details = null) {
   err.code = code;
   if (details) err.details = details;
   return err;
+}
+
+/**
+ * Lean display snapshot for order items — name + one thumbnail URL only.
+ * Caps lengths so payloads cannot bloat the orders collection.
+ */
+function resolveItemDisplaySnapshot(product, variant) {
+  const productName =
+    String(product?.name || product?.title || variant?.title || '')
+      .trim()
+      .slice(0, MAX_PRODUCT_NAME_LEN) || null;
+
+  let thumbnail = null;
+  const variantImages = Array.isArray(variant?.images) ? variant.images : [];
+  if (variantImages.length) {
+    const sorted = variantImages
+      .slice()
+      .sort((a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0));
+    const url = sorted.find((img) => img && String(img.url || '').trim())?.url;
+    if (url) {
+      thumbnail = String(url).trim().slice(0, MAX_THUMBNAIL_URL_LEN) || null;
+    }
+  }
+
+  return { productName, thumbnail };
 }
 
 function getRazorpayClient() {
@@ -190,10 +217,14 @@ async function resolveDropshipLines(items) {
       unitPrice: dropshipPrice
     });
 
+    const display = resolveItemDisplaySnapshot(product, variant);
+
     orderItems.push({
       productId: product._id,
       variantId: variant._id,
       productCode: item.productCode,
+      productName: display.productName,
+      thumbnail: display.thumbnail,
       quantity: item.quantity,
       priceSnapshot: {
         base: dropshipPrice,
@@ -596,11 +627,19 @@ function serializeDropshipOrder(order) {
     balanceDueInr: o.balanceDueInr,
     paymentHoldExpiresAt: o.paymentHoldExpiresAt,
     dropshipMeta: o.dropshipMeta || null,
-    items: (o.items || []).map((it) => ({
-      productCode: it.productCode,
-      quantity: it.quantity,
-      priceSnapshot: it.priceSnapshot
-    })),
+    items: (o.items || []).map((it) => {
+      const thumbnail = it.thumbnail || null;
+      return {
+        productCode: it.productCode,
+        productName: it.productName || null,
+        /** Canonical snapshot field */
+        thumbnail,
+        /** FE normalizeBackendOrder also reads `image` */
+        image: thumbnail,
+        quantity: it.quantity,
+        priceSnapshot: it.priceSnapshot
+      };
+    }),
     shippingSnapshot: o.shippingSnapshot || null,
     shippingProvider: o.shippingProvider || null,
     shipmentInfo: o.shipmentInfo
@@ -624,6 +663,56 @@ function serializeDropshipOrder(order) {
     createdAt: o.createdAt,
     updatedAt: o.updatedAt
   };
+}
+
+/**
+ * Read-only enrich for legacy dropship orders that predate name/thumbnail snapshots.
+ * Mutates lean order docs in memory only — does not write to MongoDB.
+ */
+async function attachMissingItemDisplaySnapshots(orders) {
+  const list = Array.isArray(orders) ? orders.filter(Boolean) : [];
+  if (!list.length) return;
+
+  const codesNeeded = new Set();
+  for (const o of list) {
+    for (const it of o.items || []) {
+      const missingName = !String(it.productName || '').trim();
+      const missingThumb = !String(it.thumbnail || '').trim();
+      if (!missingName && !missingThumb) continue;
+      const code = normalizeProductCode(it.productCode);
+      if (code) codesNeeded.add(code);
+    }
+  }
+  if (!codesNeeded.size) return;
+
+  const products = await Product.find({
+    'variants.productCode': { $in: [...codesNeeded] }
+  })
+    .select('name title variants.productCode variants.title variants.images')
+    .lean();
+
+  const byCode = new Map();
+  for (const product of products) {
+    for (const variant of product.variants || []) {
+      const code = normalizeProductCode(variant.productCode);
+      if (!code || byCode.has(code)) continue;
+      byCode.set(code, resolveItemDisplaySnapshot(product, variant));
+    }
+  }
+
+  for (const o of list) {
+    for (const it of o.items || []) {
+      const code = normalizeProductCode(it.productCode);
+      const snap = code ? byCode.get(code) : null;
+      if (!snap) continue;
+      if (!String(it.productName || '').trim() && snap.productName) {
+        it.productName = snap.productName;
+      }
+      if (!String(it.thumbnail || '').trim() && snap.thumbnail) {
+        it.thumbnail = snap.thumbnail;
+      }
+    }
+  }
 }
 
 async function listDropshipOrdersForUser(userId, { page = 1, limit = 20, ref } = {}) {
@@ -651,6 +740,8 @@ async function listDropshipOrdersForUser(userId, { page = 1, limit = 20, ref } =
     Order.countDocuments(customerFilter)
   ]);
 
+  await attachMissingItemDisplaySnapshots(rows);
+
   return {
     orders: rows.map(serializeDropshipOrder),
     page: p,
@@ -672,10 +763,23 @@ async function getDropshipOrderForUser(userId, orderId) {
       ]
     })
   ).lean();
+  if (order) {
+    await attachMissingItemDisplaySnapshots([order]);
+  }
   return order;
 }
 
-async function listAdminDropshipOrders({ page = 1, limit = 20, ref, q, paymentStatus, orderStatus } = {}) {
+async function listAdminDropshipOrders({
+  page = 1,
+  limit = 20,
+  ref,
+  q,
+  paymentStatus,
+  orderStatus,
+  dropshipperId,
+  from,
+  to
+} = {}) {
   const p = Math.max(1, Number(page) || 1);
   const l = Math.min(100, Math.max(1, Number(limit) || 20));
   const filter = { storefront: DROPSHIP_STOREFRONT };
@@ -686,16 +790,51 @@ async function listAdminDropshipOrders({ page = 1, limit = 20, ref, q, paymentSt
   if (paymentStatus) filter.paymentStatus = String(paymentStatus).toLowerCase().trim();
   if (orderStatus) filter.orderStatus = String(orderStatus).toLowerCase().trim();
 
+  // Scope to one partner (ObjectId + string — legacy-safe)
+  const partnerRaw = dropshipperId != null ? String(dropshipperId).trim() : '';
+  if (partnerRaw) {
+    if (!mongoose.Types.ObjectId.isValid(partnerRaw)) {
+      const err = new Error('Invalid dropshipper id');
+      err.statusCode = 400;
+      err.code = 'INVALID_DROPSHIPPER_ID';
+      throw err;
+    }
+    const partnerOid = new mongoose.Types.ObjectId(partnerRaw);
+    filter.$and = [
+      ...(filter.$and || []),
+      {
+        $or: [
+          { 'dropshipMeta.dropshipperId': partnerOid },
+          { 'dropshipMeta.dropshipperId': partnerRaw }
+        ]
+      }
+    ];
+  }
+
+  const fromDate = from ? new Date(from) : null;
+  const toDate = to ? new Date(to) : null;
+  if (fromDate && !Number.isNaN(fromDate.getTime())) {
+    filter.createdAt = filter.createdAt || {};
+    fromDate.setHours(0, 0, 0, 0);
+    filter.createdAt.$gte = fromDate;
+  }
+  if (toDate && !Number.isNaN(toDate.getTime())) {
+    filter.createdAt = filter.createdAt || {};
+    toDate.setHours(23, 59, 59, 999);
+    filter.createdAt.$lte = toDate;
+  }
+
   const query = String(q || '').trim();
   if (query) {
     const safe = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    filter.$or = [
+    const searchOr = [
       { orderId: { $regex: safe, $options: 'i' } },
       { 'dropshipMeta.ref': { $regex: safe, $options: 'i' } },
       { 'dropshipMeta.customerPhone': { $regex: safe, $options: 'i' } },
       { 'dropshipMeta.customerName': { $regex: safe, $options: 'i' } },
       { 'addressSnapshot.postalCode': { $regex: safe, $options: 'i' } }
     ];
+    filter.$and = [...(filter.$and || []), { $or: searchOr }];
   }
 
   const [rows, total] = await Promise.all([
@@ -707,6 +846,8 @@ async function listAdminDropshipOrders({ page = 1, limit = 20, ref, q, paymentSt
     Order.countDocuments(filter)
   ]);
 
+  await attachMissingItemDisplaySnapshots(rows);
+
   return {
     orders: rows.map(serializeDropshipOrder),
     page: p,
@@ -717,10 +858,14 @@ async function listAdminDropshipOrders({ page = 1, limit = 20, ref, q, paymentSt
 }
 
 async function getAdminDropshipOrder(orderId) {
-  return Order.findOne({
+  const order = await Order.findOne({
     orderId: String(orderId || '').trim(),
     storefront: DROPSHIP_STOREFRONT
   }).lean();
+  if (order) {
+    await attachMissingItemDisplaySnapshots([order]);
+  }
+  return order;
 }
 
 module.exports = {
@@ -728,6 +873,7 @@ module.exports = {
   quoteDropshipOrder,
   createDropshipOrder,
   serializeDropshipOrder,
+  attachMissingItemDisplaySnapshots,
   listDropshipOrdersForUser,
   getDropshipOrderForUser,
   listAdminDropshipOrders,

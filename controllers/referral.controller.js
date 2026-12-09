@@ -51,10 +51,13 @@ exports.getMyReferral = async (req, res) => {
       userId: req.userId,
       storefront
     });
+    // IMPORTANT: do not put API status in `code` — that field is the referral code (RF-xxx).
     return res.json({
       success: true,
-      code: 'REFERRAL_ME_OK',
-      ...summary
+      resultCode: 'REFERRAL_ME_OK',
+      ...summary,
+      referralCode: summary.referralCode || summary.code || null,
+      code: summary.referralCode || summary.code || null
     });
   } catch (err) {
     return handleError(res, err, 'REFERRAL_ME_FAILED', 'Failed to load referral profile');
@@ -77,8 +80,10 @@ exports.generateMyReferralCode = async (req, res) => {
     });
     return res.json({
       success: true,
-      code: 'REFERRAL_CODE_READY',
-      ...summary
+      resultCode: 'REFERRAL_CODE_READY',
+      ...summary,
+      referralCode: summary.referralCode || summary.code || null,
+      code: summary.referralCode || summary.code || null
     });
   } catch (err) {
     return handleError(res, err, 'REFERRAL_GENERATE_FAILED', 'Failed to generate referral code');

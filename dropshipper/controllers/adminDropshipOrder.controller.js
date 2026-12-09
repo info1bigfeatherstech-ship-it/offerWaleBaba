@@ -29,6 +29,35 @@ exports.getAnalytics = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/admin/dropshipper/accounts/:id/analytics
+ * Single partner profile + stats + paginated orders (storefront=dropship only).
+ */
+exports.getPartnerDetail = async (req, res) => {
+  try {
+    const data = await dropshipAnalyticsService.getDropshipPartnerDetail(req.params.id, {
+      from: req.query.from,
+      to: req.query.to,
+      page: req.query.page,
+      limit: req.query.limit,
+      orderStatus: req.query.orderStatus,
+      q: req.query.q || req.query.search
+    });
+    return res.json({ success: true, data });
+  } catch (err) {
+    const status = err?.statusCode || 500;
+    if (status >= 500) {
+      logger.error('[adminDropshipOrder] partner detail failed', { message: err?.message });
+    }
+    return respondError(
+      res,
+      status,
+      err?.code || 'DROPSHIP_PARTNER_DETAIL_FAILED',
+      err?.message || 'Partner detail failed'
+    );
+  }
+};
+
 exports.listOrders = async (req, res) => {
   try {
     const result = await dropshipOrderService.listAdminDropshipOrders({
@@ -37,12 +66,23 @@ exports.listOrders = async (req, res) => {
       ref: req.query.ref || req.query.dropshipRef,
       q: req.query.q || req.query.search,
       paymentStatus: req.query.paymentStatus,
-      orderStatus: req.query.orderStatus
+      orderStatus: req.query.orderStatus,
+      dropshipperId: req.query.dropshipperId,
+      from: req.query.from,
+      to: req.query.to
     });
     return res.json({ success: true, ...result });
   } catch (err) {
-    logger.error('[adminDropshipOrder] list failed', { message: err?.message });
-    return respondError(res, 500, 'DROPSHIP_ORDER_LIST_FAILED', err?.message || 'List failed');
+    const status = err?.statusCode || 500;
+    if (status >= 500) {
+      logger.error('[adminDropshipOrder] list failed', { message: err?.message });
+    }
+    return respondError(
+      res,
+      status,
+      err?.code || 'DROPSHIP_ORDER_LIST_FAILED',
+      err?.message || 'List failed'
+    );
   }
 };
 
