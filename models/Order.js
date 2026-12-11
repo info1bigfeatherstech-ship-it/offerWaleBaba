@@ -76,7 +76,9 @@ const orderSchema = new mongoose.Schema(
         index: true
       },
       customerPhone: { type: String, default: null },
-      customerName: { type: String, default: null }
+      customerName: { type: String, default: null },
+      /** Optional end-customer email (dropship create-order form). */
+      customerEmail: { type: String, default: null, trim: true, lowercase: true }
     },
 
     /**

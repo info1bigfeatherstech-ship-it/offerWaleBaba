@@ -294,9 +294,10 @@ async function attachDropshipperSummaries(orders) {
   for (const o of orders) {
     if (String(o?.storefront || '').toLowerCase() !== 'dropship') continue;
     const partner = byId.get(String(o?.dropshipMeta?.dropshipperId || ''));
+    // Prefer dropshipper person name for admin ops; business is secondary.
     const displayName =
-      String(partner?.businessName || '').trim() ||
       String(partner?.fullName || '').trim() ||
+      String(partner?.businessName || '').trim() ||
       '';
     o._dropshipperSummary = partner
       ? {

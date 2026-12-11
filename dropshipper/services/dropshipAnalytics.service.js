@@ -8,7 +8,10 @@
 const mongoose = require('mongoose');
 const Order = require('../../models/Order');
 const Dropshipper = require('../models/Dropshipper');
+const DropshipperSettings = require('../models/DropshipperSettings');
 const dropshipOrderService = require('./dropshipOrder.service');
+const policy = require('./dropshipSubscriptionPolicy.service');
+const { buildSubscriptionPaymentHistory } = require('./dropshipPartnerDashboard.service');
 const { DROPSHIP_STOREFRONT } = dropshipOrderService;
 
 const GMV_EXCLUDED_ORDER_STATUSES = ['cancelled', 'payment_failed'];
@@ -147,7 +150,7 @@ async function getDropshipPartnerAnalytics(opts = {}) {
       dropshipperId: id,
       businessName: businessName || null,
       fullName: fullName || null,
-      displayName: businessName || fullName || (id ? `Partner ${id.slice(-6)}` : 'Unknown'),
+      displayName: fullName || businessName || (id ? `Partner ${id.slice(-6)}` : 'Unknown'),
       email: p?.email || null,
       phone: p?.phone || null,
       status: p?.status || null,
@@ -209,7 +212,7 @@ async function getDropshipPartnerDetail(dropshipperId, opts = {}) {
   const partnerOid = new mongoose.Types.ObjectId(idRaw);
   const partner = await Dropshipper.findById(partnerOid)
     .select(
-      'fullName businessName email phone whatsappNumber status subscriptionStartedAt subscriptionExpiresAt permanentAddress businessAddress deliveryAddress haveShop productCategory sellingPlaceFrom sellingZoneCity monthlyEstimatedPurchase createdAt updatedAt'
+      'fullName businessName email phone whatsappNumber status subscriptionStartedAt subscriptionExpiresAt subscriptionDurationMonths renewalHistory registrationRequestId permanentAddress businessAddress deliveryAddress haveShop productCategory sellingPlaceFrom sellingZoneCity monthlyEstimatedPurchase createdAt updatedAt'
     )
     .lean();
 
@@ -297,6 +300,20 @@ async function getDropshipPartnerDetail(dropshipperId, opts = {}) {
   const businessName = String(partner.businessName || '').trim();
   const fullName = String(partner.fullName || '').trim();
 
+  let subscriptionWarnings = [];
+  let whatsappWarnUrl = null;
+  try {
+    const settings =
+      (await DropshipperSettings.findOne({ key: 'default' }).lean()) || {};
+    subscriptionWarnings = await policy.buildSubscriptionWarnings(partner, settings);
+    whatsappWarnUrl = policy.buildWhatsAppWarnUrl(partner, subscriptionWarnings);
+  } catch (_) {
+    subscriptionWarnings = [];
+    whatsappWarnUrl = null;
+  }
+
+  const paymentHistory = await buildSubscriptionPaymentHistory(partner);
+
   return {
     dateRange: {
       from: from ? from.toISOString() : null,
@@ -307,13 +324,17 @@ async function getDropshipPartnerDetail(dropshipperId, opts = {}) {
       id: idRaw,
       fullName: fullName || null,
       businessName: businessName || null,
-      displayName: businessName || fullName || `Partner ${idRaw.slice(-6)}`,
+      displayName: fullName || businessName || `Partner ${idRaw.slice(-6)}`,
       email: partner.email || null,
       phone: partner.phone || null,
       whatsappNumber: partner.whatsappNumber || null,
       status: partner.status || null,
       subscriptionStartedAt: partner.subscriptionStartedAt || null,
       subscriptionExpiresAt: partner.subscriptionExpiresAt || null,
+      subscriptionDurationMonths: partner.subscriptionDurationMonths ?? null,
+      subscriptionWarnings,
+      whatsappWarnUrl,
+      paymentHistory,
       permanentAddress: partner.permanentAddress || null,
       businessAddress: partner.businessAddress || null,
       deliveryAddress: partner.deliveryAddress || null,

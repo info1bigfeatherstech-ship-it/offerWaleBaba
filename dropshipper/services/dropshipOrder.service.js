@@ -35,6 +35,7 @@ const {
   normalizeProductCode
 } = require('../utils/dropshipCatalog');
 const { checkServiceability } = require('./serviceability.service');
+const dropshipCustomerService = require('./dropshipCustomer.service');
 
 const DROPSHIP_STOREFRONT = 'dropship';
 const MAX_LINES = 30;
@@ -481,7 +482,12 @@ async function createDropshipOrder({ userId, dropshipperId, body }) {
         placedByUserId: userId,
         dropshipperId: partnerId,
         customerPhone: addressCheck.data.phone,
-        customerName: addressCheck.data.fullName
+        customerName: addressCheck.data.fullName,
+        customerEmail: String(
+          body?.customer?.email || body?.email || ''
+        )
+          .trim()
+          .toLowerCase() || null
       },
       shippingProvider: orderShippingProvider,
       inventoryHold,
@@ -542,6 +548,13 @@ async function createDropshipOrder({ userId, dropshipperId, body }) {
       throw createError(503, 'ORDER_ID_GENERATION_FAILED', 'Could not allocate unique order ID');
     }
     throw err;
+  }
+
+  // Soft CRM upsert after commit — never blocks Razorpay or rolls back the order
+  if (order) {
+    await dropshipCustomerService.maybeUpsertFromOrder(order, {
+      email: body?.customer?.email || body?.email
+    });
   }
 
   // Razorpay after commit (same pattern as ecomm checkout)
@@ -669,20 +682,48 @@ function sanitizeTrackingEventsForDropship(rawEvents, { max = 20 } = {}) {
     return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
   });
 
-  // Collapse near-duplicate carrier scans (e.g. "Custom Order" x3 within ~2 min)
+  // Collapse near-duplicate carrier scans (e.g. Shiprocket "Custom Order" on every sync)
+  const isNoisyStatus = (status, description) => {
+    const s = String(status || description || '')
+      .toLowerCase()
+      .trim();
+    return (
+      s === 'custom order' ||
+      s === 'new' ||
+      s === 'order placed' ||
+      s === 'shipment update' ||
+      /cancelled_on_shiprocket|cancelled on shiprocket/.test(s)
+    );
+  };
+
   const deduped = [];
   for (const ev of out) {
     const t = ev.at ? Date.parse(ev.at) : NaN;
+    const statusKey = String(ev.status || '').toLowerCase();
+    const descKey = String(ev.description || '').toLowerCase();
+    const last = deduped[deduped.length - 1];
+
+    if (
+      last &&
+      String(last.status || '').toLowerCase() === statusKey &&
+      String(last.description || '').toLowerCase() === descKey &&
+      isNoisyStatus(ev.status, ev.description)
+    ) {
+      continue;
+    }
+
     const isDup = deduped.some((prev) => {
       const sameStatus =
-        String(prev.status || '').toLowerCase() === String(ev.status || '').toLowerCase();
+        String(prev.status || '').toLowerCase() === statusKey;
       const sameDesc =
-        String(prev.description || '').toLowerCase() ===
-        String(ev.description || '').toLowerCase();
+        String(prev.description || '').toLowerCase() === descKey;
       if (!sameStatus || !sameDesc) return false;
       const tp = prev.at ? Date.parse(prev.at) : NaN;
       if (Number.isFinite(t) && Number.isFinite(tp)) {
-        return Math.abs(t - tp) <= 2 * 60 * 1000;
+        const windowMs = isNoisyStatus(ev.status, ev.description)
+          ? 6 * 60 * 60 * 1000
+          : 30 * 60 * 1000;
+        return Math.abs(t - tp) <= windowMs;
       }
       return (
         String(prev.location || '').toLowerCase() ===

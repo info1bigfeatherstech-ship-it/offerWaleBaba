@@ -500,6 +500,12 @@ function matchesBadgeThresholds(badge, { spendInr, ordersCount }, qualificationM
   const minSpend = Number(badge.minSpendInr || 0);
   const minOrders = Number(badge.minOrdersCount || 0);
 
+  // Production guard: a tier with no positive threshold must never auto-qualify everyone.
+  // (Previously minSpend=0 / empty OR-mode fell through to `true` → every user looked like a member.)
+  if (!(minSpend > 0 || minOrders > 0)) {
+    return false;
+  }
+
   switch (qualificationMode) {
     case 'orders_only':
       return ordersCount >= minOrders;
@@ -511,10 +517,10 @@ function matchesBadgeThresholds(badge, { spendInr, ordersCount }, qualificationM
       }
       if (minSpend > 0) return spendInr >= minSpend;
       if (minOrders > 0) return ordersCount >= minOrders;
-      return true;
+      return false;
     case 'spend_only':
     default:
-      return spendInr >= minSpend;
+      return minSpend > 0 && spendInr >= minSpend;
   }
 }
 
